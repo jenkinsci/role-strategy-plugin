@@ -9,10 +9,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.synopsys.arc.jenkins.plugins.rolestrategy.RoleType;
+import hudson.model.FreeStyleProject;
 import hudson.model.Item;
+import hudson.model.User;
+import hudson.security.ACL;
 import hudson.security.AbstractPasswordBasedSecurityRealm;
 import hudson.security.GroupDetails;
 import hudson.security.Permission;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +30,7 @@ import org.jenkinsci.plugins.rolestrategy.Settings;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 
@@ -335,5 +340,25 @@ class RoleMapCachingTest {
 
   private static Set<PermissionEntry> grantedOnTeamJob(RoleMap map, Role role) {
     return map.newMatchingRoleMap("team/job").getGrantedRolesEntries().get(role);
+  }
+
+  @Test
+  void itemAclIsReusedAndFollowsRoleChanges(JenkinsRule j) throws Exception {
+    j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
+    Role builders = new Role("builders", Pattern.compile("job"), Set.of(Item.BUILD), null, null);
+    RoleMap items = new RoleMap(new TreeMap<>(Map.of(builders, new HashSet<>())));
+    RoleBasedAuthorizationStrategy strategy = new RoleBasedAuthorizationStrategy(
+        Map.of(RoleBasedAuthorizationStrategy.PROJECT, items));
+    j.jenkins.setAuthorizationStrategy(strategy);
+    FreeStyleProject job = j.createFreeStyleProject("job");
+    Authentication alice = User.getById("alice", true).impersonate2();
+
+    ACL acl = strategy.getACL(job);
+    assertSame(acl, strategy.getACL(job));
+    assertSame(strategy.getRootACL(), strategy.getRootACL());
+    assertFalse(acl.hasPermission2(alice, Item.BUILD));
+
+    items.assignRole(builders, ALICE);
+    assertTrue(strategy.getACL(job).hasPermission2(alice, Item.BUILD));
   }
 }
