@@ -750,8 +750,11 @@ public class RoleMap {
         SortedSet<String> folders = role.getFolders();
         if (folders != null) {
           for (String folder : folders) {
-            folderRoles.computeIfAbsent(folder, f -> new ArrayList<>()).add(role);
-            longest = Math.max(longest, folder.length());
+            // A folder inside another folder of the same role adds no items, only another lookup that finds the role.
+            if (!hasAncestorIn(folder, folders)) {
+              folderRoles.computeIfAbsent(folder, f -> new ArrayList<>()).add(role);
+              longest = Math.max(longest, folder.length());
+            }
           }
         } else {
           patternRoles.add(role);
@@ -763,8 +766,18 @@ public class RoleMap {
     return index;
   }
 
+  private static boolean hasAncestorIn(String folder, Set<String> folders) {
+    for (int slash = folder.indexOf('/'); slash != -1; slash = folder.indexOf('/', slash + 1)) {
+      if (folders.contains(folder.substring(0, slash))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
-   * The roles of this map split for matching: folder-scoped roles by each of their folders, and every other role.
+   * The roles of this map split for matching: folder-scoped roles by each of their folders not inside another of them,
+   * and every other role.
    *
    * @param version       {@link #roleSetVersion} when this index was built
    * @param folderRoles   folder-scoped roles by folder full name
