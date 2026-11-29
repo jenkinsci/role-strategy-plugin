@@ -17,6 +17,7 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 import jenkins.model.IdStrategy;
+import jenkins.model.Jenkins;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,6 +46,8 @@ class RoleMapSidIndexTest {
   void setUp(JenkinsRule j) {
     this.j = j;
     forceCaseSensitive = RoleMap.FORCE_CASE_SENSITIVE;
+    // Other tests can leave it set, and the tests here expect case-insensitive matching unless they set it.
+    RoleMap.FORCE_CASE_SENSITIVE = false;
   }
 
   @AfterEach
@@ -100,6 +103,22 @@ class RoleMapSidIndexTest {
     map.removeRole(builders);
     map.addRole(role("other", Item.BUILD), Set.of(alice));
     assertTrue(map.hasPermission(alice, Item.BUILD, RoleType.Project, null));
+  }
+
+  /** Changes made directly to the live sid sets reach the index immediately, revocations included. */
+  @Test
+  void directChangesToSidSetsApplyImmediately() {
+    j.jenkins.setSecurityRealm(new Realm(new IdStrategy.CaseInsensitive(), new IdStrategy.CaseInsensitive()));
+    Role admins = new Role("admins", Pattern.compile(".*"), Set.of(Jenkins.ADMINISTER), null, null);
+    PermissionEntry alice = new PermissionEntry(AuthorizationType.USER, "alice");
+    RoleMap map = new RoleMap(new TreeMap<>(Map.of(admins, Set.of(alice))));
+    assertTrue(map.hasPermission(alice, Jenkins.ADMINISTER, RoleType.Global, null));
+
+    map.getGrantedRolesEntries().get(admins).remove(alice);
+    assertFalse(map.hasPermission(alice, Jenkins.ADMINISTER, RoleType.Global, null));
+
+    map.getGrantedRolesEntries().get(admins).add(new PermissionEntry(AuthorizationType.USER, "ALICE"));
+    assertTrue(map.hasPermission(alice, Jenkins.ADMINISTER, RoleType.Global, null));
   }
 
   @Test
