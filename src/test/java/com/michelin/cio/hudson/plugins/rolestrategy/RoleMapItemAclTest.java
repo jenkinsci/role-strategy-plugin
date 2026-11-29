@@ -1,10 +1,13 @@
 package com.michelin.cio.hudson.plugins.rolestrategy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.synopsys.arc.jenkins.plugins.rolestrategy.RoleType;
+import hudson.model.FreeStyleProject;
 import hudson.model.Item;
+import hudson.model.User;
 import hudson.security.ACL;
 import hudson.security.AbstractPasswordBasedSecurityRealm;
 import hudson.security.GroupDetails;
@@ -13,6 +16,7 @@ import hudson.security.SidACL;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.SortedMap;
@@ -83,6 +87,42 @@ class RoleMapItemAclTest {
   @Test
   void customStrategy() {
     compareWithMatchingRoleMaps(new LengthIdStrategy(), new LengthIdStrategy(), false, 5);
+  }
+
+  /**
+   * Macro roles decide through their extension with the real item: {@code @BuildableJob} grants on a job only while it
+   * is buildable, and only for jobs its pattern covers. A reused ACL must follow the job's state.
+   */
+  @Test
+  void macroRolesDecideWithTheItem() throws Exception {
+    j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
+    Role buildable = new Role("@BuildableJob", Pattern.compile("team1/.*"), Set.of(Item.BUILD), null, null);
+    RoleMap items = new RoleMap(new TreeMap<>(Map.of(buildable, Set.of(new PermissionEntry(AuthorizationType.USER, "alice")))));
+    RoleBasedAuthorizationStrategy strategy = new RoleBasedAuthorizationStrategy(
+        Map.of(RoleBasedAuthorizationStrategy.PROJECT, items));
+    j.jenkins.setAuthorizationStrategy(strategy);
+    FreeStyleProject inScope = j.createFolder("team1").createProject(FreeStyleProject.class, "job");
+    FreeStyleProject outOfScope = j.createFolder("team2").createProject(FreeStyleProject.class, "job");
+    Authentication alice = User.getById("alice", true).impersonate2();
+    Authentication bob = User.getById("bob", true).impersonate2();
+
+    ACL acl = strategy.getACL(inScope);
+    assertBuild(true, acl, items, inScope, alice);
+    assertBuild(false, acl, items, inScope, bob);
+    assertBuild(false, strategy.getACL(outOfScope), items, outOfScope, alice);
+
+    inScope.disable();
+    assertSame(acl, strategy.getACL(inScope));
+    assertBuild(false, acl, items, inScope, alice);
+
+    inScope.enable();
+    assertBuild(true, acl, items, inScope, alice);
+  }
+
+  private static void assertBuild(boolean expected, ACL acl, RoleMap items, Item item, Authentication user) {
+    ACL matching = items.newMatchingRoleMap(item.getFullName()).getACL(RoleType.Project, item);
+    assertEquals(expected, matching.hasPermission2(user, Item.BUILD), "matching role map for " + item.getFullName());
+    assertEquals(expected, acl.hasPermission2(user, Item.BUILD), "item ACL for " + item.getFullName());
   }
 
   private void compareWithMatchingRoleMaps(IdStrategy users, IdStrategy groups, boolean caseSensitive, long seed) {
