@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.synopsys.arc.jenkins.plugins.rolestrategy.RoleType;
 import hudson.model.Item;
 import hudson.security.Permission;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -62,19 +63,59 @@ class RoleMapCachingTest {
   }
 
   @Test
-  void matchingCacheIsClearedEveryHour(JenkinsRule j) {
+  void matchingCacheIsReusedUntilSomethingChanges(JenkinsRule j) {
     Role role = new Role("builders", Pattern.compile("team/.*"), Set.of(Permission.READ), null, null);
     RoleMap map = new RoleMap(new TreeMap<>(Map.of(role, Set.of())));
     RoleMap matching = map.newMatchingRoleMap("team/job");
     assertSame(matching, map.newMatchingRoleMap("team/job"));
 
-    // Changing the live sid set bypasses RoleMap, so only the hourly clear picks it up.
-    map.getGrantedRolesEntries().get(role).add(ALICE);
-    assertFalse(map.newMatchingRoleMap("team/job").getGrantedRolesEntries().get(role).contains(ALICE));
+    map.assignRole(role, ALICE);
+    assertNotSame(matching, map.newMatchingRoleMap("team/job"));
+    assertTrue(grantedOnTeamJob(map, role).contains(ALICE));
+  }
 
-    new RoleMap.MatchingCacheExpiry().doRun();
-    RoleMap refreshed = map.newMatchingRoleMap("team/job");
-    assertNotSame(matching, refreshed);
-    assertTrue(refreshed.getGrantedRolesEntries().get(role).contains(ALICE));
+  /** Changes made directly to the sid sets from {@link RoleMap#getGrantedRolesEntries()} apply immediately. */
+  @Test
+  void directChangesToSidSetsApplyImmediately(JenkinsRule j) {
+    PermissionEntry bob = new PermissionEntry(AuthorizationType.USER, "bob");
+    Role role = new Role("builders", Pattern.compile("team/.*"), Set.of(Permission.READ), null, null);
+    // One map built through the constructor and one through addRole, which keep their sids in different sets.
+    RoleMap built = new RoleMap(new TreeMap<>(Map.of(role, Set.of())));
+    RoleMap added = new RoleMap();
+    added.addRole(role);
+    for (RoleMap map : new RoleMap[] {built, added}) {
+      Set<PermissionEntry> sids = map.getGrantedRolesEntries().get(role);
+      grantedOnTeamJob(map, role);
+
+      sids.add(ALICE);
+      assertTrue(grantedOnTeamJob(map, role).contains(ALICE));
+      sids.remove(ALICE);
+      assertFalse(grantedOnTeamJob(map, role).contains(ALICE));
+      sids.addAll(Set.of(ALICE, bob));
+      assertTrue(grantedOnTeamJob(map, role).containsAll(Set.of(ALICE, bob)));
+      sids.removeIf(ALICE::equals);
+      assertFalse(grantedOnTeamJob(map, role).contains(ALICE));
+      sids.retainAll(Set.of());
+      assertFalse(grantedOnTeamJob(map, role).contains(bob));
+      sids.add(ALICE);
+      grantedOnTeamJob(map, role);
+      sids.removeAll(Set.of(ALICE));
+      assertFalse(grantedOnTeamJob(map, role).contains(ALICE));
+      sids.add(ALICE);
+      grantedOnTeamJob(map, role);
+      sids.clear();
+      assertFalse(grantedOnTeamJob(map, role).contains(ALICE));
+    }
+
+    built.getGrantedRolesEntries().get(role).add(ALICE);
+    grantedOnTeamJob(built, role);
+    Iterator<PermissionEntry> iterator = built.getGrantedRolesEntries().get(role).iterator();
+    iterator.next();
+    iterator.remove();
+    assertFalse(grantedOnTeamJob(built, role).contains(ALICE));
+  }
+
+  private static Set<PermissionEntry> grantedOnTeamJob(RoleMap map, Role role) {
+    return map.newMatchingRoleMap("team/job").getGrantedRolesEntries().get(role);
   }
 }
