@@ -67,6 +67,20 @@ class RoleMapMatchingTest {
     assertThat(matching(map, "B/y"), empty());
   }
 
+  @Test
+  void foldersInsideAnotherFolderOfTheSameRoleAreNotIndexed() {
+    SortedMap<Role, Set<PermissionEntry>> roles = new TreeMap<>();
+    roles.put(folderRole("team", "Team", "Team/Special", "Team/Special/Nested", "Team-other"), Set.of());
+    roles.put(folderRole("special", "Team/Special"), Set.of());
+    RoleMap map = new RoleMap(roles);
+
+    assertEquals(Set.of("Team", "Team-other", "Team/Special"), map.matchIndex().folderRoles().keySet());
+    assertThat(map.matchIndex().folderRoles().get("Team/Special").stream().map(Role::getName).toList(),
+        containsInAnyOrder("special"));
+    assertThat(matching(map, "Team/Special/Nested/job"), containsInAnyOrder("team", "special"));
+    assertThat(matching(map, "Team-other/job"), containsInAnyOrder("team"));
+  }
+
   /**
    * A lookup that started from an index built before a role was replaced must not pair the old role's scope with the
    * replacement's sids, since roles compare by name only.
