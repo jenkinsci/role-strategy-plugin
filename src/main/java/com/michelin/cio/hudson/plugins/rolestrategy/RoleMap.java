@@ -33,22 +33,23 @@ import com.synopsys.arc.jenkins.plugins.rolestrategy.RoleType;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
-import hudson.Extension;
 import hudson.Util;
 import hudson.model.Item;
 import hudson.model.ItemGroup;
 import hudson.model.Node;
-import hudson.model.PeriodicWork;
 import hudson.model.User;
 import hudson.security.AccessControlled;
 import hudson.security.AuthorizationStrategy;
 import hudson.security.Permission;
 import hudson.security.SecurityRealm;
 import hudson.security.SidACL;
+import java.util.AbstractSet;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -63,6 +64,7 @@ import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
@@ -121,9 +123,9 @@ public class RoleMap {
    * permissions for the same {@code itemNamePrefix}, so cache them and avoid matching every role again.
    *
    * <p>Entries have no time based expiry because that reads the clock on every lookup, which is expensive on hosts
-   * without a fast clock source. They are cleared whenever roles or sids change through this class, and every hour
-   * through {@link #MATCHING_CACHE_EPOCH} to also pick up changes made elsewhere, such as to the sid sets returned by
-   * {@link #getGrantedRolesEntries()}.
+   * without a fast clock source. They are cleared whenever roles or sids change, including changes made directly to the
+   * sid sets returned by {@link #getGrantedRolesEntries()}, and an entry built before the latest change is never used,
+   * see {@link #grantVersion}.
    *
    * <p>Maintenance such as eviction runs on the calling thread. With Caffeine's default executor every miss once the
    * cache is full hands it to the common pool, and waking a pool thread costs more than the eviction itself.
@@ -131,11 +133,14 @@ public class RoleMap {
   @CheckForNull
   private volatile Cache<String, RoleMap> matchingRoleMapCache;
 
-  /** Advanced every hour by {@link MatchingCacheExpiry}; a {@link RoleMap} clears its cache when it sees a new value. */
-  private static final AtomicLong MATCHING_CACHE_EPOCH = new AtomicLong();
+  /**
+   * Counts changes to roles and their assigned sids. Clearing {@link #matchingRoleMapCache} does not discard a map that
+   * is still being built, so each map records the count it was built from and is rebuilt if a change came after.
+   */
+  private final AtomicLong grantVersion = new AtomicLong();
 
-  /** The {@link #MATCHING_CACHE_EPOCH} value {@link #matchingRoleMapCache} was last cleared at. */
-  private volatile long matchingCacheEpoch = MATCHING_CACHE_EPOCH.get();
+  /** For a map in {@link #matchingRoleMapCache}, the {@link #grantVersion} of the map it was built from. */
+  private transient long builtFromVersion;
 
   /**
    * Counts additions and removals of roles, so {@link #matchIndex} is rebuilt after the set of roles changes. Changes
@@ -163,7 +168,7 @@ public class RoleMap {
   public RoleMap(@NonNull SortedMap<Role, Set<PermissionEntry>> grantedRoles) {
     this();
     for (Map.Entry<Role, Set<PermissionEntry>> entry : grantedRoles.entrySet()) {
-      this.grantedRoles.put(entry.getKey(), new HashSet<>(entry.getValue()));
+      this.grantedRoles.put(entry.getKey(), new SidSet(new HashSet<>(entry.getValue())));
     }
   }
 
@@ -329,9 +334,9 @@ public class RoleMap {
    */
   public void addRole(Role role) {
     if (this.getRole(role.getName()) == null) {
-      this.grantedRoles.put(role, new CopyOnWriteArraySet<>());
+      this.grantedRoles.put(role, new SidSet(new CopyOnWriteArraySet<>()));
       roleSetVersion.incrementAndGet();
-      clearMatchingRoleMapCache();
+      invalidateCaches();
     }
   }
 
@@ -343,9 +348,9 @@ public class RoleMap {
    * @param sids The sids associated with the {@link Role}
    */
   public void addRole(Role role, Set<PermissionEntry> sids) {
-    this.grantedRoles.put(role, new CopyOnWriteArraySet<>(sids));
+    this.grantedRoles.put(role, new SidSet(new CopyOnWriteArraySet<>(sids)));
     roleSetVersion.incrementAndGet();
-    clearMatchingRoleMapCache();
+    invalidateCaches();
   }
 
   /**
@@ -357,7 +362,6 @@ public class RoleMap {
   public void assignRole(Role role, PermissionEntry sid) {
     if (this.hasRole(role)) {
       this.grantedRoles.get(role).add(sid);
-      clearMatchingRoleMapCache();
     }
   }
 
@@ -374,7 +378,6 @@ public class RoleMap {
   public void assignRole(Role role, String sid) {
     if (this.hasRole(role)) {
       this.grantedRoles.get(role).add(new PermissionEntry(AuthorizationType.EITHER, sid));
-      clearMatchingRoleMapCache();
     }
   }
 
@@ -388,7 +391,6 @@ public class RoleMap {
     Set<PermissionEntry> sids = grantedRoles.get(role);
     if (sids != null) {
       sids.remove(sid);
-      clearMatchingRoleMapCache();
     }
   }
 
@@ -406,7 +408,6 @@ public class RoleMap {
     Set<PermissionEntry> sids = grantedRoles.get(role);
     if (sids != null) {
       sids.remove(new PermissionEntry(AuthorizationType.EITHER, sid));
-      clearMatchingRoleMapCache();
     }
   }
 
@@ -418,7 +419,6 @@ public class RoleMap {
   public void clearSidsForRole(Role role) {
     if (this.hasRole(role)) {
       this.grantedRoles.get(role).clear();
-      clearMatchingRoleMapCache();
     }
   }
 
@@ -432,7 +432,6 @@ public class RoleMap {
       Set<PermissionEntry> sids = entry.getValue();
       sids.remove(sid);
     }
-    clearMatchingRoleMapCache();
   }
 
   /**
@@ -449,7 +448,6 @@ public class RoleMap {
       Set<PermissionEntry> sids = entry.getValue();
       sids.remove(new PermissionEntry(AuthorizationType.EITHER, sid));
     }
-    clearMatchingRoleMapCache();
   }
 
   /**
@@ -525,7 +523,7 @@ public class RoleMap {
   public void removeRole(Role role) {
     this.grantedRoles.remove(role);
     roleSetVersion.incrementAndGet();
-    clearMatchingRoleMapCache();
+    invalidateCaches();
   }
 
   /**
@@ -700,6 +698,12 @@ public class RoleMap {
     return roleSet;
   }
 
+  /** Called after roles or their sids changed. */
+  private void invalidateCaches() {
+    grantVersion.incrementAndGet();
+    clearMatchingRoleMapCache();
+  }
+
   private void clearMatchingRoleMapCache() {
     Cache<String, RoleMap> cache = matchingRoleMapCache;
     if (cache != null) {
@@ -745,16 +749,20 @@ public class RoleMap {
    */
   public RoleMap newMatchingRoleMap(String itemNamePrefix) {
     Cache<String, RoleMap> cache = matchingRoleMapCache();
-    long epoch = MATCHING_CACHE_EPOCH.get();
-    if (epoch != matchingCacheEpoch) {
-      matchingCacheEpoch = epoch;
-      cache.invalidateAll();
+    long version = grantVersion.get();
+    RoleMap map = cache.get(itemNamePrefix, name -> createMatchingRoleMap(name, version));
+    if (map.builtFromVersion < version) {
+      map = createMatchingRoleMap(itemNamePrefix, version);
+      cache.put(itemNamePrefix, map);
     }
-    return cache.get(itemNamePrefix, this::createMatchingRoleMap);
+    return map;
   }
 
-  private RoleMap createMatchingRoleMap(String itemNamePrefix) {
-    return createMatchingRoleMap(itemNamePrefix, matchIndex());
+  /** {@code version} is read before matching, so a change made while matching makes the result count as stale. */
+  private RoleMap createMatchingRoleMap(String itemNamePrefix, long version) {
+    RoleMap map = createMatchingRoleMap(itemNamePrefix, matchIndex());
+    map.builtFromVersion = version;
+    return map;
   }
 
   /** Matches the roles in {@code index}, which can be older than the current roles if they changed meanwhile. */
@@ -831,6 +839,100 @@ public class RoleMap {
       }
     }
     return false;
+  }
+
+  /**
+   * A role's assigned sids. Changes, including those made through {@link #getGrantedRolesEntries()}, invalidate what
+   * this map derived from the sids.
+   */
+  private final class SidSet extends AbstractSet<PermissionEntry> {
+    private final Set<PermissionEntry> sids;
+
+    SidSet(Set<PermissionEntry> sids) {
+      this.sids = sids;
+    }
+
+    @Override
+    public int size() {
+      return sids.size();
+    }
+
+    @Override
+    public boolean isEmpty() {
+      return sids.isEmpty();
+    }
+
+    @Override
+    public boolean contains(Object o) {
+      return sids.contains(o);
+    }
+
+    @Override
+    public boolean add(PermissionEntry entry) {
+      return changed(sids.add(entry));
+    }
+
+    @Override
+    public boolean remove(Object o) {
+      return changed(sids.remove(o));
+    }
+
+    @Override
+    public boolean addAll(Collection<? extends PermissionEntry> c) {
+      return changed(sids.addAll(c));
+    }
+
+    @Override
+    public boolean removeAll(Collection<?> c) {
+      return changed(sids.removeAll(c));
+    }
+
+    @Override
+    public boolean retainAll(Collection<?> c) {
+      return changed(sids.retainAll(c));
+    }
+
+    @Override
+    public boolean removeIf(Predicate<? super PermissionEntry> filter) {
+      return changed(sids.removeIf(filter));
+    }
+
+    @Override
+    public void clear() {
+      if (!sids.isEmpty()) {
+        sids.clear();
+        invalidateCaches();
+      }
+    }
+
+    @Override
+    public Iterator<PermissionEntry> iterator() {
+      Iterator<PermissionEntry> iterator = sids.iterator();
+      return new Iterator<>() {
+        @Override
+        public boolean hasNext() {
+          return iterator.hasNext();
+        }
+
+        @Override
+        public PermissionEntry next() {
+          return iterator.next();
+        }
+
+        @Override
+        public void remove() {
+          iterator.remove();
+          invalidateCaches();
+        }
+      };
+    }
+
+    private boolean changed(boolean changed) {
+      if (changed) {
+        invalidateCaches();
+      }
+      return changed;
+    }
   }
 
   /**
@@ -1040,20 +1142,5 @@ public class RoleMap {
      * The method to implement which will be called on each {@link Role}.
      */
     public abstract void perform(Role current);
-  }
-
-  /** Clears every {@link RoleMap}'s matching cache once an hour, see {@link #matchingRoleMapCache}. */
-  @Restricted(NoExternalUse.class)
-  @Extension
-  public static class MatchingCacheExpiry extends PeriodicWork {
-    @Override
-    public long getRecurrencePeriod() {
-      return HOUR;
-    }
-
-    @Override
-    protected void doRun() {
-      MATCHING_CACHE_EPOCH.incrementAndGet();
-    }
   }
 }
