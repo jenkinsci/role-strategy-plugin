@@ -55,6 +55,7 @@ import java.util.SortedMap;
 import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.TimeUnit;
@@ -94,7 +95,7 @@ public class RoleMap {
   /**
    * Map associating each {@link Role} with the concerned {@link User}s/groups.
    */
-  private final SortedMap<Role, Set<PermissionEntry>> grantedRoles;
+  private final ConcurrentNavigableMap<Role, Set<PermissionEntry>> grantedRoles;
 
   private static final Logger LOGGER = Logger.getLogger(RoleMap.class.getName());
 
@@ -695,8 +696,12 @@ public class RoleMap {
   }
 
   private RoleMap createMatchingRoleMap(String itemNamePrefix) {
+    return createMatchingRoleMap(itemNamePrefix, matchIndex());
+  }
+
+  /** Matches the roles in {@code index}, which can be older than the current roles if they changed meanwhile. */
+  RoleMap createMatchingRoleMap(String itemNamePrefix, MatchIndex index) {
     SortedMap<Role, Set<PermissionEntry>> roleMap = new TreeMap<>();
-    MatchIndex index = matchIndex();
     for (Role role : index.patternRoles()) {
       if (role.matches(itemNamePrefix)) {
         putGranted(roleMap, role);
@@ -724,15 +729,17 @@ public class RoleMap {
     }
   }
 
-  /** Adds the role with its sids, unless it was removed since the index was built. */
+  /** Adds the role with its sids, unless it was removed or replaced since the index was built. */
   private void putGranted(SortedMap<Role, Set<PermissionEntry>> roleMap, Role role) {
-    Set<PermissionEntry> sids = grantedRoles.get(role);
-    if (sids != null) {
-      roleMap.put(role, sids);
+    // Roles compare by name only, so a lookup by role can return the sids of a same-name role that replaced this one
+    // with a different scope or permissions. A single entry snapshot keeps the role and its sids together.
+    Map.Entry<Role, Set<PermissionEntry>> entry = grantedRoles.ceilingEntry(role);
+    if (entry != null && entry.getKey() == role) {
+      roleMap.put(role, entry.getValue());
     }
   }
 
-  private MatchIndex matchIndex() {
+  MatchIndex matchIndex() {
     long version = roleSetVersion.get();
     MatchIndex index = matchIndex;
     if (index == null || index.version() != version) {
@@ -764,7 +771,7 @@ public class RoleMap {
    * @param patternRoles  roles that match by regular expression
    * @param longestFolder length of the longest folder, so longer prefixes of an item name are not looked up
    */
-  private record MatchIndex(long version, Map<String, List<Role>> folderRoles, List<Role> patternRoles,
+  record MatchIndex(long version, Map<String, List<Role>> folderRoles, List<Role> patternRoles,
       int longestFolder) {
   }
 

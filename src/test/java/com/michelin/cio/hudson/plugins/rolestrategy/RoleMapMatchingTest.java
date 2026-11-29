@@ -68,6 +68,27 @@ class RoleMapMatchingTest {
   }
 
   /**
+   * A lookup that started from an index built before a role was replaced must not pair the old role's scope with the
+   * replacement's sids, since roles compare by name only.
+   */
+  @Test
+  void lookupWithIndexFromBeforeAReplacementSkipsTheReplacedRole() {
+    PermissionEntry alice = new PermissionEntry(AuthorizationType.USER, "alice");
+    RoleMap map = new RoleMap(new TreeMap<>());
+    Role wide = folderRole("team", "Team");
+    map.addRole(wide, Set.of(alice));
+    RoleMap.MatchIndex staleIndex = map.matchIndex();
+
+    // Narrowed the way saveRole does it, keeping the assignments.
+    map.removeRole(wide);
+    map.addRole(folderRole("team", "Team/Special"), Set.of(alice));
+
+    assertThat(map.createMatchingRoleMap("Team/x", staleIndex).getRoles(), empty());
+    assertThat(matching(map, "Team/x"), empty());
+    assertThat(matching(map, "Team/Special/x"), containsInAnyOrder("team"));
+  }
+
+  /**
    * The indexed lookup must select exactly the roles whose own {@link Role#matches(String)} accepts the item, for
    * random mixes of folder and pattern roles and random item names.
    */
