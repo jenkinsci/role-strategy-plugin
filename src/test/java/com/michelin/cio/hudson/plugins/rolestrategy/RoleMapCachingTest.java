@@ -1,8 +1,10 @@
 package com.michelin.cio.hudson.plugins.rolestrategy;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.synopsys.arc.jenkins.plugins.rolestrategy.RoleType;
@@ -113,6 +115,59 @@ class RoleMapCachingTest {
     iterator.next();
     iterator.remove();
     assertFalse(grantedOnTeamJob(built, role).contains(ALICE));
+  }
+
+  /** A matching map is a {@link RoleMap} like any other, so changes to it invalidate what was derived from it. */
+  @Test
+  void changesToAMatchingMapApplyToMapsMatchedFromIt(JenkinsRule j) {
+    Role role = new Role("builders", Pattern.compile("team/.*"), Set.of(Permission.READ), null, null);
+    RoleMap map = new RoleMap(new TreeMap<>(Map.of(role, Set.of(ALICE))));
+    RoleMap matching = map.newMatchingRoleMap("team/job");
+    assertTrue(grantedOnTeamJob(matching, role).contains(ALICE));
+
+    matching.unAssignRole(role, ALICE);
+    assertFalse(grantedOnTeamJob(matching, role).contains(ALICE));
+    matching.assignRole(role, ALICE);
+    assertTrue(grantedOnTeamJob(matching, role).contains(ALICE));
+    matching.getGrantedRolesEntries().get(role).clear();
+    assertFalse(grantedOnTeamJob(matching, role).contains(ALICE));
+  }
+
+  /**
+   * Clearing the cache does not discard a map that is still being built, so one built from the sids before a change
+   * can be stored after it. The next lookup must not use it.
+   */
+  @Test
+  void mapBuiltBeforeAChangeIsNotUsedAfterIt(JenkinsRule j) {
+    Role role = new Role("builders", Pattern.compile("team/.*"), Set.of(Permission.READ), null, null);
+    RoleMap map = new RoleMap(new TreeMap<>(Map.of(role, Set.of(ALICE))));
+    RoleMap stale = map.newMatchingRoleMap("team/job", built -> {
+      map.unAssignRole(role, ALICE);
+      return built;
+    });
+    assertTrue(stale.getGrantedRolesEntries().get(role).contains(ALICE));
+
+    assertFalse(grantedOnTeamJob(map, role).contains(ALICE));
+  }
+
+  /** A bulk change that fails part way still invalidates for the part that happened. */
+  @Test
+  void failedBulkChangeStillApplies(JenkinsRule j) {
+    PermissionEntry bob = new PermissionEntry(AuthorizationType.USER, "bob");
+    Role role = new Role("builders", Pattern.compile("team/.*"), Set.of(Permission.READ), null, null);
+    RoleMap map = new RoleMap(new TreeMap<>(Map.of(role, Set.of(ALICE, bob))));
+    assertTrue(grantedOnTeamJob(map, role).containsAll(Set.of(ALICE, bob)));
+
+    boolean[] removedOne = {false};
+    assertThrows(IllegalStateException.class, () -> map.getGrantedRolesEntries().get(role).removeIf(sid -> {
+      if (removedOne[0]) {
+        throw new IllegalStateException();
+      }
+      removedOne[0] = true;
+      return true;
+    }));
+    assertEquals(map.getGrantedRolesEntries().get(role), grantedOnTeamJob(map, role));
+    assertEquals(1, grantedOnTeamJob(map, role).size());
   }
 
   private static Set<PermissionEntry> grantedOnTeamJob(RoleMap map, Role role) {
