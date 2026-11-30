@@ -121,6 +121,24 @@ class RoleMapSidIndexTest {
     assertTrue(map.hasPermission(alice, Jenkins.ADMINISTER, RoleType.Global, null));
   }
 
+  /** A map from {@link RoleMap#newMatchingRoleMap} keeps its own index, which follows changes made to that map. */
+  @Test
+  void revocationsOnAMatchingMapApplyImmediately() {
+    j.jenkins.setSecurityRealm(new Realm(new IdStrategy.CaseInsensitive(), new IdStrategy.CaseInsensitive()));
+    Role builders = role("builders", Item.BUILD);
+    PermissionEntry alice = new PermissionEntry(AuthorizationType.USER, "alice");
+    RoleMap matching = new RoleMap(new TreeMap<>(Map.of(builders, Set.of(alice)))).newMatchingRoleMap("job");
+    assertTrue(matching.hasPermission(alice, Item.BUILD, RoleType.Project, null));
+
+    matching.unAssignRole(builders, alice);
+    assertFalse(matching.hasPermission(alice, Item.BUILD, RoleType.Project, null));
+
+    matching.assignRole(builders, alice);
+    assertTrue(matching.hasPermission(alice, Item.BUILD, RoleType.Project, null));
+    matching.getGrantedRolesEntries().get(builders).remove(alice);
+    assertFalse(matching.hasPermission(alice, Item.BUILD, RoleType.Project, null));
+  }
+
   @Test
   void templatePermissionChangesApplyImmediately() {
     j.jenkins.setSecurityRealm(new Realm(new IdStrategy.CaseInsensitive(), new IdStrategy.CaseInsensitive()));
