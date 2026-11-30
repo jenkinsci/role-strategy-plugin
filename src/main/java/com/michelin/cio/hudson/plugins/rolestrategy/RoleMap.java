@@ -65,6 +65,7 @@ import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
@@ -166,18 +167,9 @@ public class RoleMap {
    */
   @DataBoundConstructor
   public RoleMap(@NonNull SortedMap<Role, Set<PermissionEntry>> grantedRoles) {
-    this(grantedRoles, true);
-  }
-
-  /**
-   * {@code tracked} is {@code false} for the maps in {@link #matchingRoleMapCache}, which are snapshots nothing changes,
-   * so permission checks on them read plain sets.
-   */
-  private RoleMap(SortedMap<Role, Set<PermissionEntry>> grantedRoles, boolean tracked) {
     this();
     for (Map.Entry<Role, Set<PermissionEntry>> entry : grantedRoles.entrySet()) {
-      Set<PermissionEntry> sids = new HashSet<>(entry.getValue());
-      this.grantedRoles.put(entry.getKey(), tracked ? new SidSet(sids) : sids);
+      this.grantedRoles.put(entry.getKey(), new SidSet(entry.getKey(), new HashSet<>(entry.getValue())));
     }
   }
 
@@ -209,7 +201,10 @@ public class RoleMap {
        */
       @CheckForNull
       private PermissionEntry hasPermission(Role current, PermissionEntry entry) {
-        Set<PermissionEntry> entries = grantedRoles.get(current);
+        Set<PermissionEntry> entries = sidsOf(current);
+        if (entries == null) {
+          return null;
+        }
         if (entries.contains(entry)) {
           return entry;
         }
@@ -343,7 +338,7 @@ public class RoleMap {
    */
   public void addRole(Role role) {
     if (this.getRole(role.getName()) == null) {
-      this.grantedRoles.put(role, new SidSet(new CopyOnWriteArraySet<>()));
+      this.grantedRoles.put(role, new SidSet(role, new CopyOnWriteArraySet<>()));
       roleSetVersion.incrementAndGet();
       invalidateCaches();
     }
@@ -357,7 +352,7 @@ public class RoleMap {
    * @param sids The sids associated with the {@link Role}
    */
   public void addRole(Role role, Set<PermissionEntry> sids) {
-    this.grantedRoles.put(role, new SidSet(new CopyOnWriteArraySet<>(sids)));
+    this.grantedRoles.put(role, new SidSet(role, new CopyOnWriteArraySet<>(sids)));
     roleSetVersion.incrementAndGet();
     invalidateCaches();
   }
@@ -698,7 +693,8 @@ public class RoleMap {
     new RoleWalker() {
       @Override
       public void perform(Role current) {
-        if (grantedRoles.get(current).contains(entry)) {
+        Set<PermissionEntry> sids = sidsOf(current);
+        if (sids != null && sids.contains(entry)) {
           roleSet.add(current.getName());
         }
       }
@@ -757,11 +753,16 @@ public class RoleMap {
    * @return A {@link RoleMap} containing roles that are applicable on the itemNamePrefix
    */
   public RoleMap newMatchingRoleMap(String itemNamePrefix) {
+    return newMatchingRoleMap(itemNamePrefix, UnaryOperator.identity());
+  }
+
+  /** {@code onBuilt} sees every map built for the cache before it is stored, so tests can change roles meanwhile. */
+  RoleMap newMatchingRoleMap(String itemNamePrefix, UnaryOperator<RoleMap> onBuilt) {
     Cache<String, RoleMap> cache = matchingRoleMapCache();
     long version = grantVersion.get();
-    RoleMap map = cache.get(itemNamePrefix, name -> createMatchingRoleMap(name, version));
+    RoleMap map = cache.get(itemNamePrefix, name -> onBuilt.apply(createMatchingRoleMap(name, version)));
     if (map.builtFromVersion < version) {
-      map = createMatchingRoleMap(itemNamePrefix, version);
+      map = onBuilt.apply(createMatchingRoleMap(itemNamePrefix, version));
       cache.put(itemNamePrefix, map);
     }
     return map;
@@ -793,7 +794,7 @@ public class RoleMap {
         putGranted(roleMap, index.folderRoles().get(itemNamePrefix));
       }
     }
-    return new RoleMap(roleMap, false);
+    return new RoleMap(roleMap);
   }
 
   private void putGranted(SortedMap<Role, Set<PermissionEntry>> roleMap, @CheckForNull List<Role> roles) {
@@ -806,12 +807,20 @@ public class RoleMap {
 
   /** Adds the role with its sids, unless it was removed or replaced since the index was built. */
   private void putGranted(SortedMap<Role, Set<PermissionEntry>> roleMap, Role role) {
-    // Roles compare by name only, so a lookup by role can return the sids of a same-name role that replaced this one
-    // with a different scope or permissions. A single entry snapshot keeps the role and its sids together.
-    Map.Entry<Role, Set<PermissionEntry>> entry = grantedRoles.ceilingEntry(role);
-    if (entry != null && entry.getKey() == role) {
-      roleMap.put(role, entry.getValue());
+    Set<PermissionEntry> sids = sidsOf(role);
+    if (sids != null) {
+      roleMap.put(role, sids);
     }
+  }
+
+  /**
+   * The sids assigned to exactly this role, as a plain set that reads without the overhead of {@link SidSet}, or
+   * {@code null} if the role was removed. Roles compare by name only, so a same-name role that replaced this one, with
+   * a different scope or permissions, counts as removed: its sids must not be paired with this role.
+   */
+  @CheckForNull
+  private Set<PermissionEntry> sidsOf(Role role) {
+    return grantedRoles.get(role) instanceof SidSet sids && sids.role == role ? sids.sids : null;
   }
 
   MatchIndex matchIndex() {
@@ -852,12 +861,14 @@ public class RoleMap {
 
   /**
    * A role's assigned sids. Changes, including those made through {@link #getGrantedRolesEntries()}, invalidate what
-   * this map derived from the sids.
+   * this map derived from the sids, even when the change fails part way.
    */
   private final class SidSet extends AbstractSet<PermissionEntry> {
+    private final Role role;
     private final Set<PermissionEntry> sids;
 
-    SidSet(Set<PermissionEntry> sids) {
+    SidSet(Role role, Set<PermissionEntry> sids) {
+      this.role = role;
       this.sids = sids;
     }
 
@@ -886,31 +897,55 @@ public class RoleMap {
       return changed(sids.remove(o));
     }
 
+    // Bulk changes either only add or only remove, so a change in size shows whether any happened.
+
     @Override
     public boolean addAll(Collection<? extends PermissionEntry> c) {
-      return changed(sids.addAll(c));
+      int size = sids.size();
+      try {
+        return sids.addAll(c);
+      } finally {
+        changedFrom(size);
+      }
     }
 
     @Override
     public boolean removeAll(Collection<?> c) {
-      return changed(sids.removeAll(c));
+      int size = sids.size();
+      try {
+        return sids.removeAll(c);
+      } finally {
+        changedFrom(size);
+      }
     }
 
     @Override
     public boolean retainAll(Collection<?> c) {
-      return changed(sids.retainAll(c));
+      int size = sids.size();
+      try {
+        return sids.retainAll(c);
+      } finally {
+        changedFrom(size);
+      }
     }
 
     @Override
     public boolean removeIf(Predicate<? super PermissionEntry> filter) {
-      return changed(sids.removeIf(filter));
+      int size = sids.size();
+      try {
+        return sids.removeIf(filter);
+      } finally {
+        changedFrom(size);
+      }
     }
 
     @Override
     public void clear() {
-      if (!sids.isEmpty()) {
+      int size = sids.size();
+      try {
         sids.clear();
-        invalidateCaches();
+      } finally {
+        changedFrom(size);
       }
     }
 
@@ -941,6 +976,12 @@ public class RoleMap {
         invalidateCaches();
       }
       return changed;
+    }
+
+    private void changedFrom(int size) {
+      if (sids.size() != size) {
+        invalidateCaches();
+      }
     }
   }
 
