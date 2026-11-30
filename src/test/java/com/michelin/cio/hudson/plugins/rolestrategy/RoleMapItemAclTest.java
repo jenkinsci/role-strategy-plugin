@@ -1,18 +1,24 @@
 package com.michelin.cio.hudson.plugins.rolestrategy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.synopsys.arc.jenkins.plugins.rolestrategy.Macro;
+import com.synopsys.arc.jenkins.plugins.rolestrategy.RoleMacroExtension;
 import com.synopsys.arc.jenkins.plugins.rolestrategy.RoleType;
 import hudson.model.FreeStyleProject;
 import hudson.model.Item;
 import hudson.model.User;
 import hudson.security.ACL;
 import hudson.security.AbstractPasswordBasedSecurityRealm;
+import hudson.security.AccessControlled;
 import hudson.security.GroupDetails;
 import hudson.security.Permission;
 import hudson.security.SidACL;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -21,12 +27,14 @@ import java.util.Random;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import jenkins.model.IdStrategy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.TestExtension;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -117,6 +125,99 @@ class RoleMapItemAclTest {
 
     inScope.enable();
     assertBuild(true, acl, items, inScope, alice);
+  }
+
+  /**
+   * A role removed while a check walks the roles is skipped, not paired with the sids of a same-name role that
+   * replaced it. The "@Replace" macro role makes the replacement from inside the walk.
+   */
+  @Test
+  void roleReplacedDuringTheWalkDoesNotGrant() throws Exception {
+    j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
+    PermissionEntry alice = new PermissionEntry(AuthorizationType.USER, "alice");
+    Role replace = new Role("@Replace", Pattern.compile(".*"), Set.of(Item.BUILD), null, null);
+    Role wide = new Role("@Yes", Pattern.compile("job"), Set.of(Item.BUILD), null, null);
+    Role narrowed = new Role("@Yes", Pattern.compile("other"), Set.of(Item.BUILD), null, null);
+    RoleMap items = new RoleMap(new TreeMap<>(Map.of(replace, Set.of(alice), wide, Set.of())));
+    RoleBasedAuthorizationStrategy strategy = new RoleBasedAuthorizationStrategy(
+        Map.of(RoleBasedAuthorizationStrategy.PROJECT, items));
+    j.jenkins.setAuthorizationStrategy(strategy);
+    FreeStyleProject job = j.createFreeStyleProject("job");
+    Authentication user = User.getById("alice", true).impersonate2();
+
+    ReplaceMacro.action.set(() -> {
+      items.removeRole(wide);
+      items.addRole(narrowed, Set.of(alice));
+    });
+    clearMacroExtensionCache();
+    try {
+      assertFalse(strategy.getACL(job).hasPermission2(user, Item.BUILD));
+      assertNull(ReplaceMacro.action.get(), "the walk reached @Replace");
+      assertFalse(strategy.getACL(job).hasPermission2(user, Item.BUILD));
+    } finally {
+      clearMacroExtensionCache();
+    }
+  }
+
+  /** Macro extensions are looked up once per JVM, so the extensions of this test need a fresh lookup. */
+  private static void clearMacroExtensionCache() throws ReflectiveOperationException {
+    Field cache = RoleMacroExtension.class.getDeclaredField("NAME_CACHE");
+    cache.setAccessible(true);
+    ((Map<?, ?>) cache.get(null)).clear();
+  }
+
+  /** Runs {@link #action} once, then denies. */
+  @TestExtension("roleReplacedDuringTheWalkDoesNotGrant")
+  public static class ReplaceMacro extends RoleMacroExtension {
+    static final AtomicReference<Runnable> action = new AtomicReference<>();
+
+    @Override
+    public String getName() {
+      return "Replace";
+    }
+
+    @Override
+    public boolean IsApplicable(RoleType roleType) {
+      return true;
+    }
+
+    @Override
+    public boolean hasPermission(PermissionEntry sid, Permission p, RoleType type, AccessControlled item, Macro macro) {
+      Runnable run = action.getAndSet(null);
+      if (run != null) {
+        run.run();
+      }
+      return false;
+    }
+
+    @Override
+    public String getDescription() {
+      return "Replaces a role";
+    }
+  }
+
+  /** Always grants. */
+  @TestExtension("roleReplacedDuringTheWalkDoesNotGrant")
+  public static class YesMacro extends RoleMacroExtension {
+    @Override
+    public String getName() {
+      return "Yes";
+    }
+
+    @Override
+    public boolean IsApplicable(RoleType roleType) {
+      return true;
+    }
+
+    @Override
+    public boolean hasPermission(PermissionEntry sid, Permission p, RoleType type, AccessControlled item, Macro macro) {
+      return true;
+    }
+
+    @Override
+    public String getDescription() {
+      return "Grants";
+    }
   }
 
   private static void assertBuild(boolean expected, ACL acl, RoleMap items, Item item, Authentication user) {
