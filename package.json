@@ -47,5 +47,8 @@
   },
   "engines": {
     "node": ">=23"
+  },
+  "allowScripts": {
+    "fsevents@2.3.3": true
   }
 }
