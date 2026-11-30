@@ -166,9 +166,18 @@ public class RoleMap {
    */
   @DataBoundConstructor
   public RoleMap(@NonNull SortedMap<Role, Set<PermissionEntry>> grantedRoles) {
+    this(grantedRoles, true);
+  }
+
+  /**
+   * {@code tracked} is {@code false} for the maps in {@link #matchingRoleMapCache}, which are snapshots nothing changes,
+   * so permission checks on them read plain sets.
+   */
+  private RoleMap(SortedMap<Role, Set<PermissionEntry>> grantedRoles, boolean tracked) {
     this();
     for (Map.Entry<Role, Set<PermissionEntry>> entry : grantedRoles.entrySet()) {
-      this.grantedRoles.put(entry.getKey(), new SidSet(new HashSet<>(entry.getValue())));
+      Set<PermissionEntry> sids = new HashSet<>(entry.getValue());
+      this.grantedRoles.put(entry.getKey(), tracked ? new SidSet(sids) : sids);
     }
   }
 
@@ -784,7 +793,7 @@ public class RoleMap {
         putGranted(roleMap, index.folderRoles().get(itemNamePrefix));
       }
     }
-    return new RoleMap(roleMap);
+    return new RoleMap(roleMap, false);
   }
 
   private void putGranted(SortedMap<Role, Set<PermissionEntry>> roleMap, @CheckForNull List<Role> roles) {
