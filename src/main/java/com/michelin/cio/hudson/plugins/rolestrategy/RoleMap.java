@@ -43,10 +43,13 @@ import hudson.security.AuthorizationStrategy;
 import hudson.security.Permission;
 import hudson.security.SecurityRealm;
 import hudson.security.SidACL;
+import java.util.AbstractSet;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -55,11 +58,14 @@ import java.util.SortedMap;
 import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
@@ -99,22 +105,43 @@ public class RoleMap {
 
   private static final Logger LOGGER = Logger.getLogger(RoleMap.class.getName());
 
-  private static final Cache<Permission, Set<Permission>> implyingPermissionCache = Caffeine.newBuilder().maximumSize(100)
-      .expireAfterWrite(20, TimeUnit.SECONDS).build();
+  /** See {@link #implyingChain}. Permissions are a fixed, small set, so entries are never evicted. */
+  private static final Map<Permission, Permission[]> IMPLYING_CHAINS = new ConcurrentHashMap<>();
 
-  static {
-    Permission.getAll().forEach(RoleMap::cacheImplyingPermissions);
-  }
+  /**
+   * User details for {@link Settings#TREAT_USER_AUTHORITIES_AS_ROLES}. Created when first needed, like
+   * {@link #matchingRoleMapCache}, because every {@link #newMatchingRoleMap} miss creates a map and building a cache
+   * costs more than the rest of that.
+   */
+  @CheckForNull
+  private volatile Cache<String, UserDetails> userDetailsCache;
 
-  private final Cache<String, UserDetails> cache = Caffeine.newBuilder().maximumSize(Settings.USER_DETAILS_CACHE_MAX_SIZE)
-      .expireAfterWrite(Settings.USER_DETAILS_CACHE_EXPIRATION_TIME_SEC, TimeUnit.SECONDS).build();
+  /** Guards the creation of {@link #userDetailsCache} and {@link #matchingRoleMapCache}. */
+  private final transient Object cacheLock = new Object();
 
   /**
    * {@link RoleMap}s are created again and again using {@link RoleMap#newMatchingRoleMap(String)} for different
    * permissions for the same {@code itemNamePrefix}, so cache them and avoid matching every role again.
+   *
+   * <p>Entries have no time based expiry because that reads the clock on every lookup, which is expensive on hosts
+   * without a fast clock source. They are cleared whenever roles or sids change, including changes made directly to the
+   * sid sets returned by {@link #getGrantedRolesEntries()}, and an entry built before the latest change is never used,
+   * see {@link #grantVersion}.
+   *
+   * <p>Maintenance such as eviction runs on the calling thread. With Caffeine's default executor every miss once the
+   * cache is full hands it to the common pool, and waking a pool thread costs more than the eviction itself.
    */
-  private final Cache<String, RoleMap> matchingRoleMapCache = Caffeine.newBuilder().maximumSize(2048).expireAfterWrite(1, TimeUnit.HOURS)
-      .build();
+  @CheckForNull
+  private volatile Cache<String, RoleMap> matchingRoleMapCache;
+
+  /**
+   * Counts changes to roles and their assigned sids. Clearing {@link #matchingRoleMapCache} does not discard a map that
+   * is still being built, so each map records the count it was built from and is rebuilt if a change came after.
+   */
+  private final AtomicLong grantVersion = new AtomicLong();
+
+  /** For a map in {@link #matchingRoleMapCache}, the {@link #grantVersion} of the map it was built from. */
+  private transient long builtFromVersion;
 
   /**
    * Counts additions and removals of roles, so {@link #matchIndex} is rebuilt after the set of roles changes. Changes
@@ -142,7 +169,7 @@ public class RoleMap {
   public RoleMap(@NonNull SortedMap<Role, Set<PermissionEntry>> grantedRoles) {
     this();
     for (Map.Entry<Role, Set<PermissionEntry>> entry : grantedRoles.entrySet()) {
-      this.grantedRoles.put(entry.getKey(), new HashSet<>(entry.getValue()));
+      this.grantedRoles.put(entry.getKey(), new SidSet(entry.getKey(), new HashSet<>(entry.getValue())));
     }
   }
 
@@ -153,7 +180,7 @@ public class RoleMap {
    */
   @Restricted(NoExternalUse.class)
   public boolean hasPermission(PermissionEntry sid, Permission permission, RoleType roleType, AccessControlled controlledItem) {
-    final Set<Permission> permissions = getImplyingPermissions(permission);
+    final Permission[] implying = implyingChain(permission);
     final boolean[] hasPermission = { false };
     final SecurityRealm securityRealm = Jenkins.get().getSecurityRealm();
     final boolean principal = sid.getType() == AuthorizationType.USER;
@@ -174,7 +201,10 @@ public class RoleMap {
        */
       @CheckForNull
       private PermissionEntry hasPermission(Role current, PermissionEntry entry) {
-        Set<PermissionEntry> entries = grantedRoles.get(current);
+        Set<PermissionEntry> entries = sidsOf(current);
+        if (entries == null) {
+          return null;
+        }
         if (entries.contains(entry)) {
           return entry;
         }
@@ -194,7 +224,7 @@ public class RoleMap {
 
       @Override
       public void perform(Role current) {
-        if (current.hasAnyPermission(permissions)) {
+        if (hasAnyEnabled(current, implying)) {
           PermissionEntry entry = hasPermission(current, sid);
           if (entry != null) {
             // Handle roles macro
@@ -223,6 +253,7 @@ public class RoleMap {
             }
           } else if (Settings.TREAT_USER_AUTHORITIES_AS_ROLES && sid.getType() == AuthorizationType.USER) {
             try {
+              Cache<String, UserDetails> cache = userDetailsCache();
               UserDetails userDetails = cache.getIfPresent(sid.getSid());
               if (userDetails == null) {
                 userDetails = Jenkins.get().getSecurityRealm().loadUserByUsername2(sid.getSid());
@@ -249,41 +280,35 @@ public class RoleMap {
   }
 
   /**
-   * Get the set of permissions which imply the permission {@code p}.
-   *
-   * @param p find permissions that imply this permission
-   * @return set of permissions which imply {@code p}
+   * The permission followed by the permissions that imply it, or {@link Jenkins#ADMINISTER} for a dangerous permission.
+   * The chain never changes, so it is worked out once per permission; whether each permission is enabled can change,
+   * so {@link #hasAnyEnabled} checks that on every use.
    */
-  private static Set<Permission> getImplyingPermissions(Permission p) {
-    return implyingPermissionCache.get(p, RoleMap::cacheImplyingPermissions);
+  private static Permission[] implyingChain(Permission permission) {
+    Permission[] chain = IMPLYING_CHAINS.get(permission);
+    if (chain == null) {
+      chain = IMPLYING_CHAINS.computeIfAbsent(permission, RoleMap::computeImplyingChain);
+    }
+    return chain;
   }
 
-  /**
-   * Finds the implying permissions and caches them for future use.
-   *
-   * @param permission the permission for which to cache implying permissions
-   * @return a set of permissions that imply this permission (including itself)
-   */
-  private static Set<Permission> cacheImplyingPermissions(Permission permission) {
-    Set<Permission> implyingPermissions;
-    if (PermissionHelper.isDangerous(permission)) {
-      /*
-       * if this is a dangerous permission, fall back to Administer unless we're in compat mode
-       */
-      implyingPermissions = getImplyingPermissions(Jenkins.ADMINISTER);
-    } else {
-      implyingPermissions = new HashSet<>();
+  private static Permission[] computeImplyingChain(Permission permission) {
+    List<Permission> chain = new ArrayList<>();
+    Permission start = PermissionHelper.isDangerous(permission) ? Jenkins.ADMINISTER : permission;
+    for (Permission p = start; p != null; p = p.impliedBy) {
+      chain.add(p);
+    }
+    return chain.toArray(new Permission[0]);
+  }
 
-      // Get the implying permissions
-      for (Permission p = permission; p != null; p = p.impliedBy) {
-        if (!p.getEnabled()) {
-          continue;
-        }
-        implyingPermissions.add(p);
+  /** Whether the role holds an enabled permission from the chain, without building a set on every check. */
+  private static boolean hasAnyEnabled(Role role, Permission[] chain) {
+    for (Permission p : chain) {
+      if (p.getEnabled() && role.hasPermission(p)) {
+        return true;
       }
     }
-
-    return implyingPermissions;
+    return false;
   }
 
   /**
@@ -313,9 +338,9 @@ public class RoleMap {
    */
   public void addRole(Role role) {
     if (this.getRole(role.getName()) == null) {
-      this.grantedRoles.put(role, new CopyOnWriteArraySet<>());
+      this.grantedRoles.put(role, new SidSet(role, new CopyOnWriteArraySet<>()));
       roleSetVersion.incrementAndGet();
-      matchingRoleMapCache.invalidateAll();
+      invalidateCaches();
     }
   }
 
@@ -327,9 +352,9 @@ public class RoleMap {
    * @param sids The sids associated with the {@link Role}
    */
   public void addRole(Role role, Set<PermissionEntry> sids) {
-    this.grantedRoles.put(role, new CopyOnWriteArraySet<>(sids));
+    this.grantedRoles.put(role, new SidSet(role, new CopyOnWriteArraySet<>(sids)));
     roleSetVersion.incrementAndGet();
-    matchingRoleMapCache.invalidateAll();
+    invalidateCaches();
   }
 
   /**
@@ -341,7 +366,6 @@ public class RoleMap {
   public void assignRole(Role role, PermissionEntry sid) {
     if (this.hasRole(role)) {
       this.grantedRoles.get(role).add(sid);
-      matchingRoleMapCache.invalidateAll();
     }
   }
 
@@ -358,7 +382,6 @@ public class RoleMap {
   public void assignRole(Role role, String sid) {
     if (this.hasRole(role)) {
       this.grantedRoles.get(role).add(new PermissionEntry(AuthorizationType.EITHER, sid));
-      matchingRoleMapCache.invalidateAll();
     }
   }
 
@@ -372,7 +395,6 @@ public class RoleMap {
     Set<PermissionEntry> sids = grantedRoles.get(role);
     if (sids != null) {
       sids.remove(sid);
-      matchingRoleMapCache.invalidateAll();
     }
   }
 
@@ -390,7 +412,6 @@ public class RoleMap {
     Set<PermissionEntry> sids = grantedRoles.get(role);
     if (sids != null) {
       sids.remove(new PermissionEntry(AuthorizationType.EITHER, sid));
-      matchingRoleMapCache.invalidateAll();
     }
   }
 
@@ -402,7 +423,6 @@ public class RoleMap {
   public void clearSidsForRole(Role role) {
     if (this.hasRole(role)) {
       this.grantedRoles.get(role).clear();
-      matchingRoleMapCache.invalidateAll();
     }
   }
 
@@ -416,7 +436,6 @@ public class RoleMap {
       Set<PermissionEntry> sids = entry.getValue();
       sids.remove(sid);
     }
-    matchingRoleMapCache.invalidateAll();
   }
 
   /**
@@ -433,7 +452,6 @@ public class RoleMap {
       Set<PermissionEntry> sids = entry.getValue();
       sids.remove(new PermissionEntry(AuthorizationType.EITHER, sid));
     }
-    matchingRoleMapCache.invalidateAll();
   }
 
   /**
@@ -509,7 +527,7 @@ public class RoleMap {
   public void removeRole(Role role) {
     this.grantedRoles.remove(role);
     roleSetVersion.incrementAndGet();
-    matchingRoleMapCache.invalidateAll();
+    invalidateCaches();
   }
 
   /**
@@ -675,13 +693,56 @@ public class RoleMap {
     new RoleWalker() {
       @Override
       public void perform(Role current) {
-        if (grantedRoles.get(current).contains(entry)) {
+        Set<PermissionEntry> sids = sidsOf(current);
+        if (sids != null && sids.contains(entry)) {
           roleSet.add(current.getName());
         }
       }
     };
 
     return roleSet;
+  }
+
+  /** Called after roles or their sids changed. */
+  private void invalidateCaches() {
+    grantVersion.incrementAndGet();
+    clearMatchingRoleMapCache();
+  }
+
+  private void clearMatchingRoleMapCache() {
+    Cache<String, RoleMap> cache = matchingRoleMapCache;
+    if (cache != null) {
+      cache.invalidateAll();
+    }
+  }
+
+  private Cache<String, RoleMap> matchingRoleMapCache() {
+    Cache<String, RoleMap> cache = matchingRoleMapCache;
+    if (cache == null) {
+      synchronized (cacheLock) {
+        cache = matchingRoleMapCache;
+        if (cache == null) {
+          cache = Caffeine.newBuilder().maximumSize(2048).executor(Runnable::run).build();
+          matchingRoleMapCache = cache;
+        }
+      }
+    }
+    return cache;
+  }
+
+  private Cache<String, UserDetails> userDetailsCache() {
+    Cache<String, UserDetails> cache = userDetailsCache;
+    if (cache == null) {
+      synchronized (cacheLock) {
+        cache = userDetailsCache;
+        if (cache == null) {
+          cache = Caffeine.newBuilder().maximumSize(Settings.USER_DETAILS_CACHE_MAX_SIZE)
+              .expireAfterWrite(Settings.USER_DETAILS_CACHE_EXPIRATION_TIME_SEC, TimeUnit.SECONDS).build();
+          userDetailsCache = cache;
+        }
+      }
+    }
+    return cache;
   }
 
   /**
@@ -692,11 +753,26 @@ public class RoleMap {
    * @return A {@link RoleMap} containing roles that are applicable on the itemNamePrefix
    */
   public RoleMap newMatchingRoleMap(String itemNamePrefix) {
-    return matchingRoleMapCache.get(itemNamePrefix, this::createMatchingRoleMap);
+    return newMatchingRoleMap(itemNamePrefix, UnaryOperator.identity());
   }
 
-  private RoleMap createMatchingRoleMap(String itemNamePrefix) {
-    return createMatchingRoleMap(itemNamePrefix, matchIndex());
+  /** {@code onBuilt} sees every map built for the cache before it is stored, so tests can change roles meanwhile. */
+  RoleMap newMatchingRoleMap(String itemNamePrefix, UnaryOperator<RoleMap> onBuilt) {
+    Cache<String, RoleMap> cache = matchingRoleMapCache();
+    long version = grantVersion.get();
+    RoleMap map = cache.get(itemNamePrefix, name -> onBuilt.apply(createMatchingRoleMap(name, version)));
+    if (map.builtFromVersion < version) {
+      map = onBuilt.apply(createMatchingRoleMap(itemNamePrefix, version));
+      cache.put(itemNamePrefix, map);
+    }
+    return map;
+  }
+
+  /** {@code version} is read before matching, so a change made while matching makes the result count as stale. */
+  private RoleMap createMatchingRoleMap(String itemNamePrefix, long version) {
+    RoleMap map = createMatchingRoleMap(itemNamePrefix, matchIndex());
+    map.builtFromVersion = version;
+    return map;
   }
 
   /** Matches the roles in {@code index}, which can be older than the current roles if they changed meanwhile. */
@@ -731,12 +807,20 @@ public class RoleMap {
 
   /** Adds the role with its sids, unless it was removed or replaced since the index was built. */
   private void putGranted(SortedMap<Role, Set<PermissionEntry>> roleMap, Role role) {
-    // Roles compare by name only, so a lookup by role can return the sids of a same-name role that replaced this one
-    // with a different scope or permissions. A single entry snapshot keeps the role and its sids together.
-    Map.Entry<Role, Set<PermissionEntry>> entry = grantedRoles.ceilingEntry(role);
-    if (entry != null && entry.getKey() == role) {
-      roleMap.put(role, entry.getValue());
+    Set<PermissionEntry> sids = sidsOf(role);
+    if (sids != null) {
+      roleMap.put(role, sids);
     }
+  }
+
+  /**
+   * The sids assigned to exactly this role, as a plain set that reads without the overhead of {@link SidSet}, or
+   * {@code null} if the role was removed. Roles compare by name only, so a same-name role that replaced this one, with
+   * a different scope or permissions, counts as removed: its sids must not be paired with this role.
+   */
+  @CheckForNull
+  private Set<PermissionEntry> sidsOf(Role role) {
+    return grantedRoles.get(role) instanceof SidSet sids && sids.role == role ? sids.sids : null;
   }
 
   MatchIndex matchIndex() {
@@ -773,6 +857,132 @@ public class RoleMap {
       }
     }
     return false;
+  }
+
+  /**
+   * A role's assigned sids. Changes, including those made through {@link #getGrantedRolesEntries()}, invalidate what
+   * this map derived from the sids, even when the change fails part way.
+   */
+  private final class SidSet extends AbstractSet<PermissionEntry> {
+    private final Role role;
+    private final Set<PermissionEntry> sids;
+
+    SidSet(Role role, Set<PermissionEntry> sids) {
+      this.role = role;
+      this.sids = sids;
+    }
+
+    @Override
+    public int size() {
+      return sids.size();
+    }
+
+    @Override
+    public boolean isEmpty() {
+      return sids.isEmpty();
+    }
+
+    @Override
+    public boolean contains(Object o) {
+      return sids.contains(o);
+    }
+
+    @Override
+    public boolean add(PermissionEntry entry) {
+      return changed(sids.add(entry));
+    }
+
+    @Override
+    public boolean remove(Object o) {
+      return changed(sids.remove(o));
+    }
+
+    // Bulk changes either only add or only remove, so a change in size shows whether any happened.
+
+    @Override
+    public boolean addAll(Collection<? extends PermissionEntry> c) {
+      int size = sids.size();
+      try {
+        return sids.addAll(c);
+      } finally {
+        changedFrom(size);
+      }
+    }
+
+    @Override
+    public boolean removeAll(Collection<?> c) {
+      int size = sids.size();
+      try {
+        return sids.removeAll(c);
+      } finally {
+        changedFrom(size);
+      }
+    }
+
+    @Override
+    public boolean retainAll(Collection<?> c) {
+      int size = sids.size();
+      try {
+        return sids.retainAll(c);
+      } finally {
+        changedFrom(size);
+      }
+    }
+
+    @Override
+    public boolean removeIf(Predicate<? super PermissionEntry> filter) {
+      int size = sids.size();
+      try {
+        return sids.removeIf(filter);
+      } finally {
+        changedFrom(size);
+      }
+    }
+
+    @Override
+    public void clear() {
+      int size = sids.size();
+      try {
+        sids.clear();
+      } finally {
+        changedFrom(size);
+      }
+    }
+
+    @Override
+    public Iterator<PermissionEntry> iterator() {
+      Iterator<PermissionEntry> iterator = sids.iterator();
+      return new Iterator<>() {
+        @Override
+        public boolean hasNext() {
+          return iterator.hasNext();
+        }
+
+        @Override
+        public PermissionEntry next() {
+          return iterator.next();
+        }
+
+        @Override
+        public void remove() {
+          iterator.remove();
+          invalidateCaches();
+        }
+      };
+    }
+
+    private boolean changed(boolean changed) {
+      if (changed) {
+        invalidateCaches();
+      }
+      return changed;
+    }
+
+    private void changedFrom(int size) {
+      if (sids.size() != size) {
+        invalidateCaches();
+      }
+    }
   }
 
   /**
