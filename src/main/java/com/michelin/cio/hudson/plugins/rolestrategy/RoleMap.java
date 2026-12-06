@@ -44,6 +44,7 @@ import hudson.security.AuthorizationStrategy;
 import hudson.security.Permission;
 import hudson.security.SecurityRealm;
 import hudson.security.SidACL;
+import java.lang.ref.WeakReference;
 import java.util.AbstractSet;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -579,15 +580,18 @@ public class RoleMap {
    *
    * <p>Instead of first collecting the roles that cover the item, which tests every role's pattern, a check looks up
    * the roles assigned to the sid and only tests those against the item, remembering the answers per item name. The
-   * ACL is kept and returned again while the same item object is checked, so a repeated check allocates nothing.
+   * ACL is kept and returned again while the same item object is checked, so a repeated check allocates nothing. It is
+   * kept through a weak reference, since it holds the item: a deleted item must not stay in memory for as long as its
+   * name stays in the cache.
    */
   @Restricted(NoExternalUse.class)
   public ACL getItemAcl(RoleType roleType, AccessControlled item, String name, SidACL root) {
     ItemScope scope = itemScopeCache().get(name, ItemScope::new);
-    ItemAcl cached = scope.acl;
+    WeakReference<ItemAcl> kept = scope.acl;
+    ItemAcl cached = kept == null ? null : kept.get();
     if (cached == null || cached.item() != item || cached.roleType() != roleType || cached.root() != root) {
       cached = new ItemAcl(roleType, item, root, new ScopedAcl(roleType, item, scope).newInheritingACL(root));
-      scope.acl = cached;
+      scope.acl = new WeakReference<>(cached);
     }
     return cached.acl();
   }
@@ -1472,7 +1476,7 @@ public class RoleMap {
     final String name;
     private volatile Known known = new Known(new Role[0], new boolean[0]);
     @CheckForNull
-    volatile ItemAcl acl;
+    volatile WeakReference<ItemAcl> acl;
 
     ItemScope(String name) {
       this.name = name;

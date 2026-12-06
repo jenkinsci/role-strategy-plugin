@@ -16,6 +16,7 @@ import hudson.security.ACL;
 import hudson.security.AbstractPasswordBasedSecurityRealm;
 import hudson.security.GroupDetails;
 import hudson.security.Permission;
+import java.lang.ref.WeakReference;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -29,6 +30,7 @@ import jenkins.model.Jenkins;
 import org.jenkinsci.plugins.rolestrategy.Settings;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.MemoryAssert;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -340,6 +342,23 @@ class RoleMapCachingTest {
 
   private static Set<PermissionEntry> grantedOnTeamJob(RoleMap map, Role role) {
     return map.newMatchingRoleMap("team/job").getGrantedRolesEntries().get(role);
+  }
+
+  /** The kept item ACL holds the item, so it must not keep a deleted item in memory. */
+  @Test
+  void itemAclDoesNotKeepADeletedItem(JenkinsRule j) throws Exception {
+    j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
+    Role builders = new Role("builders", Pattern.compile("job"), Set.of(Item.BUILD), null, null);
+    RoleBasedAuthorizationStrategy strategy = new RoleBasedAuthorizationStrategy(Map.of(RoleBasedAuthorizationStrategy.PROJECT,
+        new RoleMap(new TreeMap<>(Map.of(builders, Set.of(ALICE))))));
+    j.jenkins.setAuthorizationStrategy(strategy);
+    FreeStyleProject job = j.createFreeStyleProject("job");
+    assertTrue(strategy.getACL(job).hasPermission2(User.getById("alice", true).impersonate2(), Item.BUILD));
+
+    WeakReference<FreeStyleProject> deleted = new WeakReference<>(job);
+    job.delete();
+    job = null;
+    MemoryAssert.assertGC(deleted, false);
   }
 
   @Test
