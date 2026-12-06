@@ -1,0 +1,10 @@
+jenkins:
+  authorizationStrategy:
+    roleBased:
+      roles:
+        items:
+          - name: "item-role"
+            agents:
+              - "linux-1"
+            permissions:
+              - "Job/Build"

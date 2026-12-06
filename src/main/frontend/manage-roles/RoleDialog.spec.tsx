@@ -329,4 +329,101 @@ describe("RoleDialog", () => {
       expect(screen.getByRole("status")).toHaveTextContent("Removed A");
     });
   });
+
+  describe("agent scope", () => {
+    const loadAgents = vi.fn().mockResolvedValue(["linux-1", "linux-2"]);
+
+    it("is offered for agent roles only", () => {
+      const { unmount } = render(
+        <RoleDialog
+          {...baseProps}
+          roleType="projectRoles"
+          loadAgents={loadAgents}
+          onSubmit={vi.fn()}
+        />,
+      );
+      expect(
+        screen.queryByRole("radio", { name: "Agents" }),
+      ).not.toBeInTheDocument();
+      unmount();
+
+      render(
+        <RoleDialog
+          {...baseProps}
+          roleType="slaveRoles"
+          loadAgents={loadAgents}
+          onSubmit={vi.fn()}
+        />,
+      );
+      expect(screen.getByRole("radio", { name: "Pattern" })).toBeChecked();
+      expect(
+        screen.queryByRole("radio", { name: "Folders" }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("needs an agent and submits the agents instead of a pattern", async () => {
+      const user = userEvent.setup();
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      render(
+        <RoleDialog
+          {...baseProps}
+          roleType="slaveRoles"
+          loadAgents={loadAgents}
+          onSubmit={onSubmit}
+        />,
+      );
+
+      await user.type(screen.getByLabelText("Name"), "linux");
+      await user.click(screen.getByRole("radio", { name: "Agents" }));
+      const submit = screen.getByRole("button", { name: "Add" });
+      expect(submit).toBeDisabled();
+      expect(screen.getByText(/Add at least one agent/)).toBeInTheDocument();
+
+      const input = screen.getByRole("combobox", { name: "Agents" });
+      await user.type(input, " linux-2 {Enter}");
+      expect(onSubmit).not.toHaveBeenCalled();
+      // Typed but not added yet still counts.
+      await user.type(input, "linux-1");
+      await user.click(submit);
+
+      expect(onSubmit).toHaveBeenCalledWith({
+        name: "linux",
+        pattern: undefined,
+        folders: undefined,
+        agents: ["linux-1", "linux-2"],
+        template: undefined,
+        permissionIds: [],
+      });
+    });
+
+    it("opens an existing agent role in agent mode and can switch to its pattern", async () => {
+      const user = userEvent.setup();
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      render(
+        <RoleDialog
+          {...baseProps}
+          roleType="slaveRoles"
+          allowNameEdit={false}
+          initialName="linux"
+          initialPattern={"^(?:\\Qlinux-1\\E)$"}
+          initialAgents={["linux-1"]}
+          loadAgents={loadAgents}
+          onSubmit={onSubmit}
+        />,
+      );
+      expect(screen.getByRole("radio", { name: "Agents" })).toBeChecked();
+      expect(
+        screen.getByRole("button", { name: "Remove linux-1" }),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByRole("radio", { name: "Pattern" }));
+      await user.click(screen.getByRole("button", { name: "Add" }));
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pattern: "^(?:\\Qlinux-1\\E)$",
+          agents: undefined,
+        }),
+      );
+    });
+  });
 });

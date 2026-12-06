@@ -44,6 +44,8 @@ public class RoleDefinition implements Comparable<RoleDefinition> {
   private String templateName;
   @CheckForNull
   private SortedSet<String> folders;
+  @CheckForNull
+  private SortedSet<String> agents;
   private final Set<String> permissions;
 
   private SortedSet<RoleDefinitionEntry> entries = Collections.emptySortedSet();
@@ -106,6 +108,9 @@ public class RoleDefinition implements Comparable<RoleDefinition> {
       if (folders != null) {
         // An empty set is rejected by the configurator before roles are built; forFolders throws if it slips through.
         role = Role.forFolders(name, folders, resolvedPermissions, description, templateName);
+      } else if (agents != null) {
+        // Likewise for an empty agent list.
+        role = Role.forAgents(name, agents, resolvedPermissions, description);
       } else {
         Pattern p = Pattern.compile(pattern != null ? pattern : Role.GLOBAL_ROLE_PATTERN);
         role = new Role(name, p, resolvedPermissions, description, templateName);
@@ -151,6 +156,29 @@ public class RoleDefinition implements Comparable<RoleDefinition> {
   @DataBoundSetter
   public void setFolders(@CheckForNull Collection<String> folders) {
     this.folders = folders == null ? null : Role.normalizeFolders(folders);
+    this.role = null;
+  }
+
+  /**
+   * Names of the agents an agent role applies to, instead of {@link #getPattern()}.
+   *
+   * @return the agents, or {@code null} for a pattern-based role. An empty set means {@code agents} was given but
+   *     held no usable entry, which the configurator rejects rather than widening the role to every agent.
+   */
+  @CheckForNull
+  public SortedSet<String> getAgents() {
+    return agents;
+  }
+
+  /**
+   * Scopes an agent role to a list of agents instead of a pattern: the role then applies to exactly those agents.
+   * Setting both {@code agents} and {@code pattern} is a configuration error.
+   *
+   * @param agents Names of the agents
+   */
+  @DataBoundSetter
+  public void setAgents(@CheckForNull Collection<String> agents) {
+    this.agents = agents == null ? null : Role.normalizeAgents(agents);
     this.role = null;
   }
 
