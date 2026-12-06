@@ -201,4 +201,50 @@ class RoleTest {
   void rolesWithDifferentFoldersAreNotEqual() {
     assertNotEquals(folderRole("A"), folderRole("B"));
   }
+
+  private static Role agentRole(String... agents) {
+    return Role.forAgents("r", Arrays.asList(agents), Set.of(Permission.READ), null);
+  }
+
+  @Test
+  void agentRoleMatchesExactlyTheListedAgents() {
+    Role role = agentRole("linux-1", "win.1");
+    assertTrue(role.isAgentScoped());
+    assertFalse(role.isFolderScoped());
+    assertTrue(role.matches("linux-1"));
+    assertTrue(role.matches("win.1"));
+    assertFalse(role.matches("linux-10"));
+    assertFalse(role.matches("LINUX-1"));
+    // Regex characters are literal.
+    assertFalse(role.matches("winx1"));
+    assertFalse(role.matches(""));
+  }
+
+  @Test
+  void agentRoleDerivedPatternMatchesTheSameNames() {
+    Role role = agentRole("linux-1", "win.1", "a\\Eb");
+    for (String name : List.of("linux-1", "win.1", "a\\Eb", "winx1", "linux-10", "", "a")) {
+      assertEquals(role.matches(name), role.getPattern().matcher(name).matches(), name);
+    }
+  }
+
+  @Test
+  void agentNamesAreNormalized() {
+    Role role = agentRole(" linux-1 ", "linux-1", "", "  ");
+    assertThat(role.getAgents(), contains("linux-1"));
+    assertEquals("linux-1", role.getScopeDescription());
+  }
+
+  @Test
+  void agentRoleNeedsAnAgent() {
+    assertThrows(IllegalArgumentException.class, () -> agentRole(" ", ""));
+  }
+
+  @Test
+  void rolesWithDifferentAgentsAreNotEqual() {
+    assertNotEquals(agentRole("a"), agentRole("b"));
+    Role byPattern = new Role("r", agentRole("a").getPattern(), Set.of(Permission.READ), null);
+    assertNotEquals(agentRole("a"), byPattern);
+    assertNull(byPattern.getAgents());
+  }
 }

@@ -1,14 +1,19 @@
 import { Fragment } from "react";
 
 import type { Role } from "../types/role.ts";
-import { folderPattern, isFolderScoped } from "../utils/roleScope.ts";
+import {
+  agentPattern,
+  folderPattern,
+  isAgentScoped,
+  isFolderScoped,
+} from "../utils/roleScope.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 /** What one chip covers, for listing the items or agents it matches. */
 export interface ScopeMatch {
   kind: "items" | "agents";
   pattern: string;
-  /** Shown instead of the pattern, e.g. a folder name. */
+  /** Shown instead of the pattern, e.g. a folder or agent name. */
   label?: string;
 }
 
@@ -21,9 +26,9 @@ interface ScopeChipsProps {
 }
 
 /**
- * What a role applies to, shown next to its name: one chip per folder for a
- * folder-scoped role, the same look as in the folder picker, or a single chip
- * with the pattern. Global roles render nothing.
+ * What a role applies to, shown next to its name: one chip per folder or agent
+ * for a role scoped to them, the same look as in the scope picker, or a single
+ * chip with the pattern. Global roles render nothing.
  */
 export function ScopeChips({
   role,
@@ -31,19 +36,27 @@ export function ScopeChips({
   onShowMatching,
 }: ScopeChipsProps) {
   const folderScoped = isFolderScoped(role);
+  const agentScoped = isAgentScoped(role);
   const scopes: ScopeMatch[] = folderScoped
     ? (role.folders ?? []).map((folder) => ({
         kind: "items",
         pattern: folderPattern([folder]),
         label: folder,
       }))
-    : role.pattern !== undefined
-      ? [{ kind: matchKind, pattern: role.pattern }]
-      : [];
+    : agentScoped
+      ? (role.agents ?? []).map((agent) => ({
+          kind: "agents",
+          pattern: agentPattern([agent]),
+          label: agent,
+        }))
+      : role.pattern !== undefined
+        ? [{ kind: matchKind, pattern: role.pattern }]
+        : [];
   if (scopes.length === 0) return null;
-  const chipClass = folderScoped
-    ? "rsp-card__pattern rsp-card__folder"
-    : "rsp-card__pattern";
+  const chipClass =
+    folderScoped || agentScoped
+      ? "rsp-card__pattern rsp-card__scope-entry"
+      : "rsp-card__pattern";
   // The spaces keep the role name and each scope apart for screen readers;
   // whitespace inside a flex container takes no room on screen.
   return (

@@ -17,6 +17,11 @@ export interface FolderList {
   count: number;
 }
 
+export interface AgentList {
+  agents: string[];
+  count: number;
+}
+
 /**
  * Client for the role-strategy REST endpoints exposed on
  * RoleBasedAuthorizationStrategy (`<rootURL>/role-strategy/strategy`).
@@ -39,7 +44,8 @@ export interface StrategyClient {
    * Create or update a role. Pass {@code overwrite: true} when editing an
    * existing role; its assignments are kept. A bound {@code template} takes
    * precedence over {@code permissionIds} (item roles only). Non-empty
-   * {@code folders} create an item role scoped to those folders instead of
+   * {@code folders} create an item role scoped to those folders, and non-empty
+   * {@code agents} an agent role scoped to those agents, instead of
    * {@code pattern}.
    */
   addRole(
@@ -50,11 +56,14 @@ export interface StrategyClient {
     pattern?: string,
     template?: string,
     folders?: string[],
+    agents?: string[],
   ): Promise<void>;
   removeRoles(type: RoleTypeKey, roleNames: string[]): Promise<void>;
   getMatchingJobs(pattern: string, maxJobs: number): Promise<MatchingJobs>;
   /** Folders whose full name contains {@code query}, for the folder picker. */
   getFolders(query: string, max: number): Promise<FolderList>;
+  /** Agents whose name contains {@code query}, for the agent picker. */
+  getAgents(query: string, max: number): Promise<AgentList>;
   getMatchingAgents(
     pattern: string,
     maxAgents: number,
@@ -116,6 +125,7 @@ export function createStrategyClient(baseUrl: string): StrategyClient {
       pattern,
       template,
       folders,
+      agents,
     ) =>
       folders && folders.length > 0
         ? postForm(url("addFolderRole"), {
@@ -126,14 +136,21 @@ export function createStrategyClient(baseUrl: string): StrategyClient {
             folders: folders.join("\n"),
             template,
           })
-        : postForm(url("addRole"), {
-            type,
-            roleName,
-            permissionIds: permissionIds.join(","),
-            overwrite: String(overwrite),
-            pattern,
-            template,
-          }),
+        : agents && agents.length > 0
+          ? postForm(url("addAgentScopedRole"), {
+              roleName,
+              permissionIds: permissionIds.join(","),
+              overwrite: String(overwrite),
+              agents: agents.join("\n"),
+            })
+          : postForm(url("addRole"), {
+              type,
+              roleName,
+              permissionIds: permissionIds.join(","),
+              overwrite: String(overwrite),
+              pattern,
+              template,
+            }),
     removeRoles: (type, roleNames) =>
       postForm(url("removeRoles"), {
         type,
@@ -142,6 +159,7 @@ export function createStrategyClient(baseUrl: string): StrategyClient {
     getMatchingJobs: (pattern, maxJobs) =>
       getJson(url("getMatchingJobs"), { pattern, maxJobs }),
     getFolders: (query, max) => getJson(url("getFolders"), { query, max }),
+    getAgents: (query, max) => getJson(url("getAgents"), { query, max }),
     getMatchingAgents: (pattern, maxAgents) =>
       getJson(url("getMatchingAgents"), { pattern, maxAgents }),
     assignSidRole: (type, roleName, sid, sidType) => {

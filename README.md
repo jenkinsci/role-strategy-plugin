@@ -54,6 +54,24 @@ You can define roles by using the _Manages Roles_ screen. It is possible to defi
                 - group: "special-team"
   ```
   As with patterns, `Job/Read` on an item only takes effect when the user can also read its parent folders (for example through a global role).
+* Agent roles can likewise be scoped to a list of agents instead of a pattern: choose _Agents_ under _Applies to_ and pick one or more agents.
+  The role then applies to exactly those agents, compared by exact name. Agents that do not exist yet can be entered by name. The built-in node
+  cannot be listed; use a pattern role for it. With Configuration as Code, use `agents` instead of `pattern`:
+  ```yaml
+  jenkins:
+    authorizationStrategy:
+      roleBased:
+        roles:
+          agents:
+            - name: "linux-builders"
+              agents:
+                - "linux-1"
+                - "linux-2"
+              permissions:
+                - "Agent/Build"
+              entries:
+                - group: "linux-team"
+  ```
 * For item and agent roles you can set a regular expression pattern for matching items. The regular expression aimes at matching the full item name.
   * For example, if you set the field to `Roger-.*`, then the role will match all jobs which name starts with `Roger-`. 
   * Patterns are case-sensitive. To perform a case-insensitive match, use `(?i)` notation: upper, `Roger-.*` vs. lower, `roger-.*` 

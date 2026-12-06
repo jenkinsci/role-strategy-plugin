@@ -4,8 +4,9 @@ export type RoleTypeKey = "globalRoles" | "projectRoles" | "slaveRoles";
 export interface Role {
   name: string;
   /**
-   * Item/agent roles only. For a folder-scoped role this is the equivalent
-   * regex the backend derives from {@link folders}.
+   * Item/agent roles only. For a folder- or agent-scoped role this is the
+   * equivalent regex the backend derives from {@link folders} or
+   * {@link agents}.
    */
   pattern?: string;
   /**
@@ -13,6 +14,11 @@ export interface Role {
    * pattern. It then applies to each folder and everything nested in it.
    */
   folders?: string[];
+  /**
+   * Agent roles only; set when the role is scoped to a list of agents instead
+   * of a pattern. It then applies to exactly those agents.
+   */
+  agents?: string[];
   /** Item roles only; set when the role takes its permissions from a template. */
   templateName?: string;
   permissionIds: string[];

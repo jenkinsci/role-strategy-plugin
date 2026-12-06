@@ -53,7 +53,12 @@ public class ManageRolesPage extends RoleStrategyPage<ManageRolesPage> {
   }
 
   public ManageRolesPage roleCardHasFolder(String name, String folder) {
-    assertThat(folderChip(name, folder)).isVisible();
+    assertThat(scopeChip(name, folder)).isVisible();
+    return this;
+  }
+
+  public ManageRolesPage roleCardHasAgent(String name, String agent) {
+    assertThat(scopeChip(name, agent)).isVisible();
     return this;
   }
 
@@ -92,7 +97,13 @@ public class ManageRolesPage extends RoleStrategyPage<ManageRolesPage> {
 
   /** Open the matching items dialog from one of a folder-scoped role's folder chips. */
   public ManageRolesPage clickFolderChip(String name, String folder) {
-    folderChip(name, folder).click();
+    scopeChip(name, folder).click();
+    return this;
+  }
+
+  /** Open the matching agents dialog from one of an agent-scoped role's agent chips. */
+  public ManageRolesPage clickAgentChip(String name, String agent) {
+    scopeChip(name, agent).click();
     return this;
   }
 
@@ -133,8 +144,28 @@ public class ManageRolesPage extends RoleStrategyPage<ManageRolesPage> {
     return this;
   }
 
+  /** Item and agent roles start with a folder or agent list; this switches the add dialog to a pattern. */
+  public ManageRolesPage dialogScopeToPattern() {
+    dialog().locator("label[for='rsp-role-scope-pattern']").click();
+    return this;
+  }
+
   public ManageRolesPage dialogScopeToFolders() {
     dialog().locator("label[for='rsp-role-scope-folders']").click();
+    return this;
+  }
+
+  public ManageRolesPage dialogScopeToAgents() {
+    dialog().locator("label[for='rsp-role-scope-agents']").click();
+    return this;
+  }
+
+  /** Types an agent name into the agent picker and adds it with Enter. */
+  public ManageRolesPage dialogAddAgent(String agent) {
+    Locator input = dialog().locator("#rsp-role-agent");
+    input.fill(agent);
+    input.press("Enter");
+    assertThat(dialog().locator(".rsp-scope-picker__name:text-is(\"" + agent + "\")")).isVisible();
     return this;
   }
 
@@ -143,7 +174,7 @@ public class ManageRolesPage extends RoleStrategyPage<ManageRolesPage> {
     Locator input = dialog().locator("#rsp-role-folder");
     input.fill(folder);
     input.press("Enter");
-    assertThat(dialog().locator(".rsp-folder-picker__name:text-is(\"" + folder + "\")")).isVisible();
+    assertThat(dialog().locator(".rsp-scope-picker__name:text-is(\"" + folder + "\")")).isVisible();
     return this;
   }
 
@@ -183,8 +214,9 @@ public class ManageRolesPage extends RoleStrategyPage<ManageRolesPage> {
 
   // --- Locators ---
 
-  private Locator folderChip(String name, String folder) {
-    return card(name).locator(".rsp-card__folder:text-is(\"" + folder + "\")");
+  /** A folder or agent chip of a role scoped to a list of them. */
+  private Locator scopeChip(String name, String scope) {
+    return card(name).locator(".rsp-card__scope-entry:text-is(\"" + scope + "\")");
   }
 
   private Locator card(String name) {

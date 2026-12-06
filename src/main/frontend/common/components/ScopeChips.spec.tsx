@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { folderPattern } from "../utils/roleScope.ts";
+import { agentPattern, folderPattern } from "../utils/roleScope.ts";
 
 import { ScopeChips } from "./ScopeChips.tsx";
 
@@ -20,6 +20,27 @@ describe("ScopeChips", () => {
     );
     expect(screen.getAllByText(/^[AB]$/)).toHaveLength(2);
     expect(screen.queryByText(/\\Q/)).toBeNull();
+  });
+
+  it("renders one chip per agent that matches only that agent", async () => {
+    const onShowMatching = vi.fn();
+    render(
+      <ScopeChips
+        role={{
+          name: "r",
+          pattern: agentPattern(["a", "b"]),
+          agents: ["a", "b"],
+          permissionIds: [],
+        }}
+        onShowMatching={onShowMatching}
+      />,
+    );
+    await userEvent.setup().click(screen.getByRole("button", { name: "b" }));
+    expect(onShowMatching).toHaveBeenCalledWith({
+      kind: "agents",
+      pattern: agentPattern(["b"]),
+      label: "b",
+    });
   });
 
   it("renders a single chip for a pattern role", () => {

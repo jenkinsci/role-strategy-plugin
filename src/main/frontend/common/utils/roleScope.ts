@@ -5,13 +5,21 @@ export function isFolderScoped(role: Role): boolean {
   return (role.folders?.length ?? 0) > 0;
 }
 
+/** Whether the role is scoped to a list of agents rather than a pattern. */
+export function isAgentScoped(role: Role): boolean {
+  return (role.agents?.length ?? 0) > 0;
+}
+
 /**
- * What a role applies to, as shown next to its name: the folders of a
- * folder-scoped role, otherwise its pattern. Global roles have neither.
+ * What a role applies to, as shown next to its name: the folders or agents of
+ * a role scoped to them, otherwise its pattern. Global roles have neither.
  */
 export function roleScope(role: Role): string | undefined {
   if (isFolderScoped(role)) {
     return (role.folders ?? []).join(", ");
+  }
+  if (isAgentScoped(role)) {
+    return (role.agents ?? []).join(", ");
   }
   return role.pattern;
 }
@@ -27,4 +35,9 @@ function quoteRegex(value: string): string {
  */
 export function folderPattern(folders: string[]): string {
   return `^(?:${folders.map(quoteRegex).join("|")})(?s:/.*)?$`;
+}
+
+/** The regex the backend stores alongside an agent scope (Role.agentPattern). */
+export function agentPattern(agents: string[]): string {
+  return `^(?:${agents.map(quoteRegex).join("|")})$`;
 }

@@ -1,0 +1,25 @@
+jenkins:
+  authorizationStrategy:
+    roleBased:
+      roles:
+        global:
+          - name: "admin"
+            permissions:
+              - "Overall/Administer"
+            entries:
+              - user: "admin"
+        agents:
+          - name: "linux-builders"
+            agents:
+              - "linux-2"
+              - " linux-1 "
+            permissions:
+              - "Agent/Build"
+            entries:
+              - group: "linux-team"
+          - name: "by-pattern"
+            pattern: "win-.*"
+            permissions:
+              - "Agent/Build"
+            entries:
+              - user: "bob"

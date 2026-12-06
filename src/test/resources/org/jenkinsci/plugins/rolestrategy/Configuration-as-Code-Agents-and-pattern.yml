@@ -1,0 +1,11 @@
+jenkins:
+  authorizationStrategy:
+    roleBased:
+      roles:
+        agents:
+          - name: "linux-builders"
+            pattern: "linux-.*"
+            agents:
+              - "linux-1"
+            permissions:
+              - "Agent/Build"

@@ -22,7 +22,12 @@ import {
   buildPermissionSummary,
   indexPermissions,
 } from "../common/utils/permissionSummary.ts";
-import { folderPattern, isFolderScoped } from "../common/utils/roleScope.ts";
+import {
+  agentPattern,
+  folderPattern,
+  isAgentScoped,
+  isFolderScoped,
+} from "../common/utils/roleScope.ts";
 import { MatchingDialog } from "./MatchingDialog.tsx";
 import { RoleDialog, type RoleDialogResult } from "./RoleDialog.tsx";
 
@@ -104,6 +109,11 @@ export function ManageRolesPage({
       (await client.getFolders(query, max)).folders,
     [client],
   );
+  const loadAgents = useCallback(
+    async (query: string, max: number) =>
+      (await client.getAgents(query, max)).agents,
+    [client],
+  );
   useAppBarButton("rsp-add-role-btn", openAdd, { visible: active.canEdit });
 
   const permissionsById = useMemo(
@@ -141,7 +151,9 @@ export function ManageRolesPage({
         r.name.toLowerCase().includes(q) ||
         (isFolderScoped(r)
           ? (r.folders ?? []).some((f) => f.toLowerCase().includes(q))
-          : (r.pattern ?? "").toLowerCase().includes(q));
+          : isAgentScoped(r)
+            ? (r.agents ?? []).some((a) => a.toLowerCase().includes(q))
+            : (r.pattern ?? "").toLowerCase().includes(q));
       const matchesFilter =
         filterIds.size === 0 ||
         [...filterIds].every((id) => r.permissionIds.includes(id));
@@ -162,8 +174,11 @@ export function ManageRolesPage({
       name: input.name,
       pattern: input.folders?.length
         ? folderPattern(input.folders)
-        : input.pattern,
+        : input.agents?.length
+          ? agentPattern(input.agents)
+          : input.pattern,
       folders: input.folders,
+      agents: input.agents,
       templateName: template?.name,
       permissionIds: template ? template.permissionIds : input.permissionIds,
     };
@@ -178,6 +193,7 @@ export function ManageRolesPage({
       input.pattern,
       input.template,
       input.folders,
+      input.agents,
     );
     updateRoles(activeKey, (prev) => [...prev, toRole(input)].sort(byName));
     setMode("closed");
@@ -192,6 +208,7 @@ export function ManageRolesPage({
       input.pattern,
       input.template,
       input.folders,
+      input.agents,
     );
     updateRoles(activeKey, (prev) =>
       prev.map((r) => (r.name === input.name ? toRole(input) : r)),
@@ -374,6 +391,7 @@ export function ManageRolesPage({
           initialName=""
           initialPattern=".*"
           loadFolders={loadFolders}
+          loadAgents={loadAgents}
           initialTemplateName=""
           initialPermissionIds={[]}
           onCancel={() => setMode("closed")}
@@ -392,11 +410,13 @@ export function ManageRolesPage({
           checkPatternUrl={checkPatternUrl}
           rootUrl={rootUrl}
           initialName={editing.name}
-          // A folder role's pattern is its derived equivalent, so switching to
-          // Pattern keeps the same scope instead of widening it to every item.
+          // A folder or agent role's pattern is its derived equivalent, so
+          // switching to Pattern keeps the same scope instead of widening it.
           initialPattern={editing.pattern ?? ".*"}
           initialFolders={editing.folders}
           loadFolders={loadFolders}
+          initialAgents={editing.agents}
+          loadAgents={loadAgents}
           initialTemplateName={editing.templateName ?? ""}
           initialPermissionIds={
             editing.templateName ? [] : editing.permissionIds

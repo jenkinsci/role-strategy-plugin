@@ -52,6 +52,7 @@ const createClient = (): StrategyClient => ({
   removeRoles: vi.fn(),
   getMatchingJobs: vi.fn(),
   getFolders: vi.fn(),
+  getAgents: vi.fn(),
   getMatchingAgents: vi.fn(),
   assignSidRole: vi.fn().mockResolvedValue(undefined),
   unassignSidRole: vi.fn().mockResolvedValue(undefined),

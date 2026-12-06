@@ -346,6 +346,9 @@ public class RoleStrategyConfig extends ManagementLink {
     if (role.isFolderScoped()) {
       roleJson.put("folders", JSONArray.fromObject(role.getFolders()));
     }
+    if (role.isAgentScoped()) {
+      roleJson.put("agents", JSONArray.fromObject(role.getAgents()));
+    }
     String templateName = role.getTemplateName();
     if (roleType == RoleType.Project && templateName != null && !templateName.isEmpty()) {
       roleJson.put("templateName", templateName);

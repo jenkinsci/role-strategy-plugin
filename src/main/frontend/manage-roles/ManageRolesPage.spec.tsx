@@ -7,7 +7,7 @@ import type {
   ManageRolesBootstrap,
   RoleTypeBootstrap,
 } from "../common/types/bootstrap.ts";
-import { folderPattern } from "../common/utils/roleScope.ts";
+import { agentPattern, folderPattern } from "../common/utils/roleScope.ts";
 import { ManageRolesPage } from "./ManageRolesPage.tsx";
 
 vi.mock("../common/api/validation.ts", () => ({
@@ -70,6 +70,9 @@ const createClient = (): StrategyClient => ({
   getFolders: vi
     .fn()
     .mockResolvedValue({ folders: ["Team", "Team/Special"], count: 2 }),
+  getAgents: vi
+    .fn()
+    .mockResolvedValue({ agents: ["linux-1", "linux-2"], count: 2 }),
   getMatchingAgents: vi
     .fn()
     .mockResolvedValue({ matchingAgents: [], agentCount: 0 }),
@@ -191,6 +194,7 @@ describe("ManageRolesPage", () => {
         "reader",
         ["job.read"],
         false,
+        undefined,
         undefined,
         undefined,
         undefined,
@@ -345,6 +349,7 @@ describe("ManageRolesPage", () => {
           undefined,
           undefined,
           ["Team/Other"],
+          undefined,
         ),
       );
       expect(
@@ -375,6 +380,108 @@ describe("ManageRolesPage", () => {
           undefined,
           undefined,
           ["Team/Special"],
+          undefined,
+        ),
+      );
+    });
+  });
+
+  describe("agent-scoped agent roles", () => {
+    const withAgentRole = () =>
+      bootstrap({
+        slaveRoles: typeBootstrap({
+          roles: [
+            { name: "any-agent", pattern: ".*", permissionIds: ["job.read"] },
+            {
+              name: "linux",
+              pattern: agentPattern(["linux-1", "linux-2"]),
+              agents: ["linux-1", "linux-2"],
+              permissionIds: ["job.read"],
+            },
+          ],
+        }),
+      });
+
+    it("shows one chip per agent that lists what it matches", async () => {
+      const user = userEvent.setup();
+      const client = renderPage(withAgentRole());
+      await user.click(screen.getByRole("tab", { name: "Agent roles" }));
+
+      expect(
+        screen.getByRole("button", { name: "linux-2" }),
+      ).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "linux-1" }));
+
+      await waitFor(() =>
+        expect(client.getMatchingAgents).toHaveBeenCalledWith(
+          agentPattern(["linux-1"]),
+          expect.any(Number),
+        ),
+      );
+    });
+
+    it("finds roles by agent name", async () => {
+      const user = userEvent.setup();
+      renderPage(withAgentRole());
+      await user.click(screen.getByRole("tab", { name: "Agent roles" }));
+
+      await user.type(screen.getByRole("searchbox"), "linux-2");
+
+      expect(screen.getByText("linux")).toBeInTheDocument();
+      expect(screen.queryByText("any-agent")).not.toBeInTheDocument();
+    });
+
+    it("adds an agent-scoped role without a pattern", async () => {
+      const user = userEvent.setup();
+      const client = renderPage(withAgentRole());
+      await user.click(screen.getByRole("tab", { name: "Agent roles" }));
+      await user.click(addButton);
+
+      await user.type(screen.getByLabelText("Name"), "windows");
+      await user.click(screen.getByRole("radio", { name: "Agents" }));
+      await user.type(
+        screen.getByRole("combobox", { name: "Agents" }),
+        "win-1{Enter}",
+      );
+      await user.click(screen.getByRole("button", { name: "Add" }));
+
+      await waitFor(() =>
+        expect(client.addRole).toHaveBeenCalledWith(
+          "slaveRoles",
+          "windows",
+          [],
+          false,
+          undefined,
+          undefined,
+          undefined,
+          ["win-1"],
+        ),
+      );
+      expect(screen.getByRole("button", { name: "win-1" })).toBeInTheDocument();
+    });
+
+    it("edits an agent-scoped role with its agents preselected", async () => {
+      const user = userEvent.setup();
+      const client = renderPage(withAgentRole());
+      await user.click(screen.getByRole("tab", { name: "Agent roles" }));
+
+      // Agent roles are sorted: any-agent, linux.
+      await user.click(screen.getAllByLabelText("Edit role")[1]);
+
+      expect(screen.getByRole("radio", { name: "Agents" })).toBeChecked();
+      await user.click(screen.getByRole("button", { name: "Remove linux-2" }));
+      await user.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() =>
+        expect(client.addRole).toHaveBeenCalledWith(
+          "slaveRoles",
+          "linux",
+          ["job.read"],
+          true,
+          undefined,
+          undefined,
+          undefined,
+          ["linux-1"],
         ),
       );
     });
@@ -397,6 +504,7 @@ describe("ManageRolesPage", () => {
         ["job.read"],
         true,
         "^(?:\\QTeam/Special\\E)(?s:/.*)?$",
+        undefined,
         undefined,
         undefined,
       ),
