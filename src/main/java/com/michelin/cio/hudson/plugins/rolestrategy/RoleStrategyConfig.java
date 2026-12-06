@@ -274,6 +274,9 @@ public class RoleStrategyConfig extends ManagementLink {
         jenkins.hasAnyPermission(Jenkins.SYSTEM_READ, RoleBasedAuthorizationStrategy.AGENT_ROLES_ADMIN),
         jenkins.hasPermission(RoleBasedAuthorizationStrategy.AGENT_ROLES_ADMIN)));
     result.put("pageSize", getMaxRows());
+    // getSidsInfo only asks the security realm for callers with Overall/SystemRead; for anyone else every entry
+    // resolves as unknown, so the page cannot tell which entries the realm no longer knows.
+    result.put("canCheckRealm", jenkins.hasPermission(Jenkins.SYSTEM_READ));
     return result.toString();
   }
 

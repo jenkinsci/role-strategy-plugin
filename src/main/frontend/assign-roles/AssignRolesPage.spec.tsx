@@ -41,6 +41,7 @@ const bootstrap = (
   }),
   slaveRoles: typeBootstrap({ roles: [], entries: [] }),
   pageSize: 50,
+  canCheckRealm: true,
   ...overrides,
 });
 
@@ -531,6 +532,241 @@ describe("AssignRolesPage", () => {
     expect(screen.getByText("old")).toBeInTheDocument();
     expect(screen.queryByText("alice")).not.toBeInTheDocument();
     expect(screen.queryByText("anonymous")).not.toBeInTheDocument();
+  });
+
+  it("filters to entries the security realm does not know, across all pages", async () => {
+    const user = userEvent.setup();
+    const client = createClient();
+    vi.mocked(client.getSidsInfo).mockImplementation(async (items) =>
+      items.map((item) => ({
+        sid: item.sid,
+        type: item.type,
+        resolution:
+          item.sid === "zzz-ghost"
+            ? ("not-found" as const)
+            : ("found" as const),
+      })),
+    );
+    renderPage(
+      bootstrap({
+        // Two built-in entries per page, so the ghost is never on the page
+        // whose sids the initial lookup resolves.
+        pageSize: 2,
+        globalRoles: typeBootstrap({
+          entries: [
+            { name: "alice", type: "USER", roles: ["admin"] },
+            { name: "bob", type: "USER", roles: ["admin"] },
+            { name: "zzz-ghost", type: "USER", roles: ["admin"] },
+          ],
+        }),
+      }),
+      client,
+    );
+
+    await user.click(screen.getByTitle("Filter by role"));
+    await user.click(
+      screen.getByRole("button", { name: "Not found in security realm" }),
+    );
+
+    expect(
+      await screen.findByText("zzz-ghost", { selector: "[data-sid]" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("alice", { selector: "[data-sid]" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("anonymous", { selector: "[data-sid]" }),
+    ).not.toBeInTheDocument();
+    // The filter resolves every assignment, not only the visible page.
+    await waitFor(() =>
+      expect(
+        vi
+          .mocked(client.getSidsInfo)
+          .mock.calls.some(([items]) => items.length === 3),
+      ).toBe(true),
+    );
+  }, 20000);
+
+  describe("not found in security realm filter", () => {
+    const resolveAs =
+      (missing: string[]) =>
+      async (items: { sid: string; type: "USER" | "GROUP" | "EITHER" }[]) =>
+        items.map((item) => ({
+          sid: item.sid,
+          type: item.type,
+          resolution: missing.includes(item.sid)
+            ? ("not-found" as const)
+            : ("found" as const),
+        }));
+
+    // Two built-in entries per page, so the page lookup never checks these
+    // entries and the scan has to.
+    const withEntries = (names: string[]) =>
+      bootstrap({
+        pageSize: 2,
+        globalRoles: typeBootstrap({
+          entries: names.map((name) => ({
+            name,
+            type: "USER" as const,
+            roles: ["admin"],
+          })),
+        }),
+      });
+
+    const selectNotFound = async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(screen.getByTitle("Filter by role"));
+      await user.click(
+        screen.getByRole("button", { name: "Not found in security realm" }),
+      );
+    };
+
+    it("is not offered when the realm cannot be checked", async () => {
+      const user = userEvent.setup();
+      renderPage(bootstrap({ canCheckRealm: false }));
+      await user.click(screen.getByTitle("Filter by role"));
+      expect(
+        screen.queryByRole("button", { name: "Not found in security realm" }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("does not ask the realm again about entries it already checked when assignments change", async () => {
+      const user = userEvent.setup();
+      const client = createClient();
+      vi.mocked(client.getSidsInfo).mockImplementation(
+        resolveAs(["ghost-1", "ghost-2"]),
+      );
+      renderPage(withEntries(["alice", "ghost-1", "ghost-2"]), client);
+      await selectNotFound(user);
+      await screen.findByText("ghost-2", { selector: "[data-sid]" });
+      await waitFor(() =>
+        expect(screen.queryByText(/Checking the security realm/)).toBeNull(),
+      );
+      // One batch for the scan; showing its matches asks nothing more.
+      const calls = vi.mocked(client.getSidsInfo).mock.calls.length;
+      expect(calls).toBe(1);
+
+      await user.click(within(cardOf("ghost-1")).getByLabelText("Remove user"));
+      await waitFor(() =>
+        expect(
+          screen.queryByText("ghost-1", { selector: "[data-sid]" }),
+        ).toBeNull(),
+      );
+      expect(
+        screen.getByText("ghost-2", { selector: "[data-sid]" }),
+      ).toBeInTheDocument();
+      expect(vi.mocked(client.getSidsInfo).mock.calls.length).toBe(calls);
+    });
+
+    it("keeps showing progress while later batches are still being checked", async () => {
+      const user = userEvent.setup();
+      const client = createClient();
+      // 150 entries: the scan asks for 100, then 50. The second batch hangs.
+      const names = Array.from(
+        { length: 150 },
+        (_, i) => `user-${String(i).padStart(3, "0")}`,
+      );
+      let release: () => void = () => {};
+      const hanging = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      vi.mocked(client.getSidsInfo).mockImplementation(async (items) => {
+        if (items.length === 50) await hanging;
+        return resolveAs(["user-000"])(items);
+      });
+      renderPage(withEntries(names), client);
+      await selectNotFound(user);
+
+      await screen.findByText("user-000", { selector: "[data-sid]" });
+      expect(screen.getByRole("status")).toHaveTextContent(
+        /Checking the security realm… \d+ of 150 entries checked/,
+      );
+
+      release();
+      await waitFor(() =>
+        expect(screen.queryByText(/Checking the security realm/)).toBeNull(),
+      );
+    }, 20000);
+
+    it("counts entries the realm could not decide on as unchecked, and asks only about them again on retry", async () => {
+      const user = userEvent.setup();
+      const client = createClient();
+      let realmUp = false;
+      vi.mocked(client.getSidsInfo).mockImplementation(async (items) =>
+        items.map((item) => ({
+          sid: item.sid,
+          type: item.type,
+          // The realm throws for flaky until it recovers; the server answers
+          // unknown rather than failing the request.
+          resolution:
+            item.sid === "flaky" && !realmUp
+              ? ("unknown" as const)
+              : item.sid === "alice"
+                ? ("found" as const)
+                : ("not-found" as const),
+        })),
+      );
+      renderPage(withEntries(["alice", "flaky", "ghost"]), client);
+      await selectNotFound(user);
+
+      expect(
+        await screen.findByText(
+          /1 entry could not be checked against the security realm/,
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("ghost", { selector: "[data-sid]" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("flaky", { selector: "[data-sid]" }),
+      ).toBeNull();
+
+      // Editing assignments does not ask about it again by itself.
+      const calls = vi.mocked(client.getSidsInfo).mock.calls.length;
+      await user.click(within(cardOf("ghost")).getByLabelText("Remove user"));
+      await waitFor(() =>
+        expect(
+          screen.queryByText("ghost", { selector: "[data-sid]" }),
+        ).toBeNull(),
+      );
+      expect(vi.mocked(client.getSidsInfo).mock.calls.length).toBe(calls);
+
+      realmUp = true;
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      expect(
+        await screen.findByText("flaky", { selector: "[data-sid]" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/could not be checked/)).toBeNull();
+      expect(vi.mocked(client.getSidsInfo).mock.lastCall?.[0]).toEqual([
+        { sid: "flaky", type: "USER" },
+      ]);
+    });
+
+    it("warns that results may be incomplete when a batch fails, and retries", async () => {
+      const user = userEvent.setup();
+      const client = createClient();
+      vi.mocked(client.getSidsInfo)
+        .mockRejectedValueOnce(new Error("realm down"))
+        .mockImplementation(resolveAs(["ghost"]));
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      renderPage(withEntries(["alice", "ghost"]), client);
+      await selectNotFound(user);
+
+      expect(
+        await screen.findByText(/this list may be incomplete/),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("No matching users or groups"),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      expect(
+        await screen.findByText("ghost", { selector: "[data-sid]" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/this list may be incomplete/)).toBeNull();
+      expect(
+        screen.queryByText("alice", { selector: "[data-sid]" }),
+      ).toBeNull();
+    });
   });
 
   it("does not confuse a role named like the ambiguous filter with the ambiguous filter itself", async () => {

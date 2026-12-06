@@ -77,6 +77,13 @@ const infoKey = (type: SidType, sid: string) => `${type}:${sid}`;
     in the same dropdown as the role filters but matches on entry type. */
 const AMBIGUOUS_FILTER_ID = "__rsp-ambiguous__";
 
+/** Synthetic filter id for entries the security realm cannot resolve, e.g. a
+    user who was removed from LDAP but still has role assignments. */
+const NOT_FOUND_FILTER_ID = "__rsp-not-found__";
+
+/** Realm lookups are batched; the server rejects batches above 150 sids. */
+const SIDS_BATCH_SIZE = 100;
+
 /** Role filter ids are namespaced so a role literally named like the
     ambiguous filter id (or any other reserved id) cannot collide with it. */
 const ROLE_FILTER_PREFIX = "role:";
@@ -107,6 +114,19 @@ export function AssignRolesPage({
     slaveRoles: withFixedEntries(bootstrap.slaveRoles.entries),
   }));
   const [sidInfo, setSidInfo] = useState<Record<string, SidInfo>>({});
+  // Progress of checking every entry against the realm for the not-found
+  // filter. Retry bumps scanAttempt, which also asks again about entries the
+  // realm answered unknown for.
+  // `items` is what the scan covered, so a status is never shown for the
+  // entries of another tab or from before an edit.
+  const [realmScan, setRealmScan] = useState<{
+    status: "idle" | "checking" | "done";
+    items: readonly unknown[] | null;
+    checked: number;
+    total: number;
+  }>({ status: "idle", items: null, checked: 0, total: 0 });
+  const [scanAttempt, setScanAttempt] = useState(0);
+  const retriedAttempt = useRef(0);
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<ReadonlySet<string>>(new Set());
   const [mode, setMode] = useState<"closed" | "add" | { edit: string }>(
@@ -153,20 +173,40 @@ export function AssignRolesPage({
   };
 
   const hasAmbiguous = entries.some((e) => e.type === "EITHER");
+  const notFoundFilterActive = roleFilter.has(NOT_FOUND_FILTER_ID);
+  const realmLookupItems = useMemo(
+    () =>
+      entries
+        .filter((e) => !isInternal(e))
+        .map((e) => ({ sid: e.name, type: e.type })),
+    [entries],
+  );
+  const hasRealmEntries = realmLookupItems.length > 0;
 
   const filterGroups = useMemo(() => {
     const groups = [];
+    const entryFilters = [];
     if (hasAmbiguous) {
+      entryFilters.push({
+        id: AMBIGUOUS_FILTER_ID,
+        name: "Ambiguous",
+        description: "Entries that apply to both a user and a group",
+        impliedByList: [],
+      });
+    }
+    if (hasRealmEntries && bootstrap.canCheckRealm) {
+      entryFilters.push({
+        id: NOT_FOUND_FILTER_ID,
+        name: "Not found in security realm",
+        description:
+          "Entries whose user or group no longer exists in the security realm",
+        impliedByList: [],
+      });
+    }
+    if (entryFilters.length > 0) {
       groups.push({
         title: "Entries",
-        permissions: [
-          {
-            id: AMBIGUOUS_FILTER_ID,
-            name: "Ambiguous",
-            description: "Entries that apply to both a user and a group",
-            impliedByList: [],
-          },
-        ],
+        permissions: entryFilters,
       });
     }
     if (roles.length > 0) {
@@ -181,7 +221,7 @@ export function AssignRolesPage({
       });
     }
     return groups;
-  }, [roles, hasAmbiguous]);
+  }, [roles, hasAmbiguous, hasRealmEntries, bootstrap.canCheckRealm]);
 
   const toggleRoleFilter = (filterId: string) => {
     setRoleFilter((prev) => {
@@ -215,13 +255,20 @@ export function AssignRolesPage({
         displayName.toLowerCase().includes(q);
       const matchesAmbiguous =
         !roleFilter.has(AMBIGUOUS_FILTER_ID) || entry.type === "EITHER";
+      const matchesNotFound =
+        !notFoundFilterActive ||
+        sidInfo[infoKey(entry.type, entry.name)]?.resolution === "not-found";
       const matchesRoles = [...roleFilter]
-        .filter((id) => id !== AMBIGUOUS_FILTER_ID)
+        .filter(
+          (id) => id !== AMBIGUOUS_FILTER_ID && id !== NOT_FOUND_FILTER_ID,
+        )
         .map(roleNameFromFilterId)
         .every((roleName) => entry.roles.includes(roleName));
-      return matchesSearch && matchesAmbiguous && matchesRoles;
+      return (
+        matchesSearch && matchesAmbiguous && matchesNotFound && matchesRoles
+      );
     });
-  }, [entries, search, roleFilter, sidInfo]);
+  }, [entries, search, roleFilter, notFoundFilterActive, sidInfo]);
 
   // Rendering thousands of cards at once makes the page sluggish, so the list
   // is paged client-side (page size from the MAX_ROWS system property); search
@@ -245,13 +292,23 @@ export function AssignRolesPage({
   // marked (its keys are done, not pending), and `owned` scopes the abort
   // path's release to this invocation so a later request for the same sids
   // is never cleared by the older, aborted one.
+  // Lookups read what is already known, including entries the not-found
+  // filter's scan checked, without restarting whenever another batch lands.
+  const sidInfoRef = useRef(sidInfo);
+  useEffect(() => {
+    sidInfoRef.current = sidInfo;
+  }, [sidInfo]);
   const requestedInfo = useRef<Set<string>>(new Set());
   useEffect(() => {
     const items = pageEntries
-      .filter(
-        (e) =>
-          !isInternal(e) && !requestedInfo.current.has(infoKey(e.type, e.name)),
-      )
+      .filter((e) => {
+        const key = infoKey(e.type, e.name);
+        return (
+          !isInternal(e) &&
+          !requestedInfo.current.has(key) &&
+          !sidInfoRef.current[key]
+        );
+      })
       .map((e) => ({ sid: e.name, type: e.type }));
     if (items.length === 0) return;
     let owned = true;
@@ -286,6 +343,107 @@ export function AssignRolesPage({
       }
     };
   }, [pageEntries, client, mergeSidInfo]);
+
+  // The not-found filter can only select entries once the realm has been asked
+  // about every assignment, not just the visible page. This lookup fans out on
+  // demand (the user explicitly selected the filter) but still batches the
+  // sids so a single request stays within the server's limit. Entries already
+  // checked, by an earlier scan or by the page lookups, are not asked again,
+  // so editing assignments while the filter is on only checks new entries.
+  // An entry the realm answered unknown for (it could not decide, e.g. while
+  // LDAP is unreachable) is only asked about again on Retry: some realms
+  // always answer unknown, e.g. for groups, and asking again after every edit
+  // would repeat those lookups for nothing.
+  useEffect(() => {
+    if (!notFoundFilterActive) {
+      setRealmScan({ status: "idle", items: null, checked: 0, total: 0 });
+      return;
+    }
+    const retry = retriedAttempt.current !== scanAttempt;
+    retriedAttempt.current = scanAttempt;
+    const pending = realmLookupItems.filter((item) => {
+      const info = sidInfoRef.current[infoKey(item.type, item.sid)];
+      return !info || (retry && info.resolution === "unknown");
+    });
+    const total = realmLookupItems.length;
+    if (pending.length === 0) {
+      setRealmScan({
+        status: "done",
+        items: realmLookupItems,
+        checked: total,
+        total,
+      });
+      return;
+    }
+    let active = true;
+    const controller = new AbortController();
+    let checked = total - pending.length;
+    setRealmScan({
+      status: "checking",
+      items: realmLookupItems,
+      checked,
+      total,
+    });
+    (async () => {
+      try {
+        for (let start = 0; start < pending.length; start += SIDS_BATCH_SIZE) {
+          const batch = pending.slice(start, start + SIDS_BATCH_SIZE);
+          const infos = await client.getSidsInfo(batch, controller.signal);
+          if (!active) return;
+          mergeSidInfo(infos);
+          checked += batch.length;
+          setRealmScan({
+            status: "checking",
+            items: realmLookupItems,
+            checked,
+            total,
+          });
+        }
+        setRealmScan({
+          status: "done",
+          items: realmLookupItems,
+          checked,
+          total,
+        });
+      } catch (err) {
+        if (!active || controller.signal.aborted) return;
+        console.error("Failed to resolve sids", err);
+        setRealmScan({
+          status: "done",
+          items: realmLookupItems,
+          checked,
+          total,
+        });
+      }
+    })();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [
+    notFoundFilterActive,
+    realmLookupItems,
+    client,
+    mergeSidInfo,
+    scanAttempt,
+  ]);
+
+  // Entries the realm has not answered found or not-found for: never checked
+  // because a batch failed, or answered unknown. They cannot be listed as not
+  // found, so the list may be incomplete while any remain.
+  const uncheckedCount = useMemo(
+    () =>
+      realmLookupItems.filter((item) => {
+        const resolution = sidInfo[infoKey(item.type, item.sid)]?.resolution;
+        return resolution === undefined || resolution === "unknown";
+      }).length,
+    [realmLookupItems, sidInfo],
+  );
+  const currentScan =
+    notFoundFilterActive && realmScan.items === realmLookupItems
+      ? realmScan.status
+      : "idle";
+  const realmChecking = currentScan === "checking";
 
   const updateEntries = (
     key: RoleTypeKey,
@@ -504,9 +662,38 @@ export function AssignRolesPage({
             onFilterReset={clearFilters}
           />
         </div>
+        {currentScan === "done" && uncheckedCount > 0 && (
+          <div className="jenkins-alert jenkins-alert-warning rsp-alert jenkins-!-margin-bottom-3">
+            <span>
+              {uncheckedCount === 1 ? "1 entry" : `${uncheckedCount} entries`}{" "}
+              could not be checked against the security realm, so this list may
+              be incomplete.
+            </span>
+            <button
+              type="button"
+              className="jenkins-button"
+              onClick={() => setScanAttempt((n) => n + 1)}
+            >
+              Retry
+            </button>
+          </div>
+        )}
+        {realmChecking && filtered.length > 0 && (
+          <div
+            className="jenkins-form-description jenkins-!-margin-bottom-2"
+            role="status"
+          >
+            Checking the security realm… {realmScan.checked} of{" "}
+            {realmScan.total} entries checked
+          </div>
+        )}
         {filtered.length === 0 ? (
           <div className="jenkins-notice">
-            <div>No matching users or groups</div>
+            <div role="status">
+              {realmChecking
+                ? `Checking the security realm… ${realmScan.checked} of ${realmScan.total} entries checked`
+                : "No matching users or groups"}
+            </div>
             <div className="jenkins-notice__description">
               <button
                 type="button"
