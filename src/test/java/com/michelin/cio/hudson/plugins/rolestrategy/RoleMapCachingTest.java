@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 import jenkins.model.Jenkins;
 import org.jenkinsci.plugins.rolestrategy.Settings;
@@ -223,6 +224,29 @@ class RoleMapCachingTest {
       assertFalse(map.hasPermission(ALICE, Item.BUILD, RoleType.Project, null));
     } finally {
       Settings.TREAT_USER_AUTHORITIES_AS_ROLES = treatAuthoritiesAsRoles;
+    }
+  }
+
+  /** Assigning and clearing sids while the role is being replaced must not find it missing part way. */
+  @Test
+  void sidChangesDuringReplacementDoNotFail(JenkinsRule j) throws Exception {
+    Role role = new Role("builders", Pattern.compile(".*"), Set.of(Item.BUILD), null, null);
+    RoleMap map = new RoleMap(new TreeMap<>(Map.of(role, Set.of())));
+    AtomicBoolean done = new AtomicBoolean();
+    Thread replacing = new Thread(() -> {
+      while (!done.get()) {
+        map.addRole(new Role("builders", Pattern.compile(".*"), Set.of(Item.BUILD), null, null), Set.of());
+      }
+    });
+    replacing.start();
+    try {
+      for (int i = 0; i < 20_000; i++) {
+        map.assignRole(role, ALICE);
+        map.clearSidsForRole(role);
+      }
+    } finally {
+      done.set(true);
+      replacing.join();
     }
   }
 

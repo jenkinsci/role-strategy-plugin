@@ -120,9 +120,11 @@ public class RoleMap {
   private final transient Object cacheLock = new Object();
 
   /**
-   * Held while adding or removing roles. Roles compare by name only, and a map keeps the key it already has when a
-   * same-name key is put, so a role is replaced by removing the old one first. The lock keeps a concurrent addition from
-   * landing in between, which would leave a key whose {@link SidSet} belongs to another role.
+   * Held while adding or removing roles, and while the methods of this class change assigned sids. Roles compare by name
+   * only, and a map keeps the key it already has when a same-name key is put, so a role is replaced by removing the old
+   * one first. The lock keeps a concurrent addition from landing in between, which would leave a key whose
+   * {@link SidSet} belongs to another role, and keeps sid changes from finding the role missing or changing the set of
+   * the role being replaced.
    */
   private final transient Object roleLock = new Object();
 
@@ -380,8 +382,11 @@ public class RoleMap {
    * @param sid  The sid to assign
    */
   public void assignRole(Role role, PermissionEntry sid) {
-    if (this.hasRole(role)) {
-      this.grantedRoles.get(role).add(sid);
+    synchronized (roleLock) {
+      Set<PermissionEntry> sids = grantedRoles.get(role);
+      if (sids != null) {
+        sids.add(sid);
+      }
     }
   }
 
@@ -396,9 +401,7 @@ public class RoleMap {
    */
   @Deprecated
   public void assignRole(Role role, String sid) {
-    if (this.hasRole(role)) {
-      this.grantedRoles.get(role).add(new PermissionEntry(AuthorizationType.EITHER, sid));
-    }
+    assignRole(role, new PermissionEntry(AuthorizationType.EITHER, sid));
   }
 
   /**
@@ -408,9 +411,11 @@ public class RoleMap {
    * @param sid  The sid to unassign
    */
   public void unAssignRole(Role role, PermissionEntry sid) {
-    Set<PermissionEntry> sids = grantedRoles.get(role);
-    if (sids != null) {
-      sids.remove(sid);
+    synchronized (roleLock) {
+      Set<PermissionEntry> sids = grantedRoles.get(role);
+      if (sids != null) {
+        sids.remove(sid);
+      }
     }
   }
 
@@ -425,10 +430,7 @@ public class RoleMap {
    */
   @Deprecated
   public void unAssignRole(Role role, String sid) {
-    Set<PermissionEntry> sids = grantedRoles.get(role);
-    if (sids != null) {
-      sids.remove(new PermissionEntry(AuthorizationType.EITHER, sid));
-    }
+    unAssignRole(role, new PermissionEntry(AuthorizationType.EITHER, sid));
   }
 
   /**
@@ -437,8 +439,11 @@ public class RoleMap {
    * @param role The {@link Role} for which you want to clear the sids
    */
   public void clearSidsForRole(Role role) {
-    if (this.hasRole(role)) {
-      this.grantedRoles.get(role).clear();
+    synchronized (roleLock) {
+      Set<PermissionEntry> sids = grantedRoles.get(role);
+      if (sids != null) {
+        sids.clear();
+      }
     }
   }
 
@@ -448,9 +453,10 @@ public class RoleMap {
    * @param sid The sid for which you want to clear the {@link Role}s
    */
   public void deleteSids(PermissionEntry sid) {
-    for (Map.Entry<Role, Set<PermissionEntry>> entry : grantedRoles.entrySet()) {
-      Set<PermissionEntry> sids = entry.getValue();
-      sids.remove(sid);
+    synchronized (roleLock) {
+      for (Set<PermissionEntry> sids : grantedRoles.values()) {
+        sids.remove(sid);
+      }
     }
   }
 
@@ -464,10 +470,7 @@ public class RoleMap {
    */
   @Deprecated
   public void deleteSids(String sid) {
-    for (Map.Entry<Role, Set<PermissionEntry>> entry : grantedRoles.entrySet()) {
-      Set<PermissionEntry> sids = entry.getValue();
-      sids.remove(new PermissionEntry(AuthorizationType.EITHER, sid));
-    }
+    deleteSids(new PermissionEntry(AuthorizationType.EITHER, sid));
   }
 
   /**
