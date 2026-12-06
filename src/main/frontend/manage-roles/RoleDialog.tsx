@@ -89,8 +89,10 @@ export function RoleDialog({
         : [];
   const [names, setNames] = useState<string[]>(initialNames);
   const [nameInput, setNameInput] = useState("");
+  // A new role starts with the list, the first option; an existing role
+  // opens with the scope it has. Only the add dialog allows editing the name.
   const [scope, setScope] = useState<Scope>(
-    initialNames.length > 0 ? "names" : "pattern",
+    allowNameEdit || initialNames.length > 0 ? "names" : "pattern",
   );
   const [patternError, setPatternError] = useState<string | null>(null);
   const [templateName, setTemplateName] = useState(initialTemplateName);

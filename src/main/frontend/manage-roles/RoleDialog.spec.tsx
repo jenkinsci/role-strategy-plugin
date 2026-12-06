@@ -212,7 +212,27 @@ describe("RoleDialog", () => {
           onSubmit={vi.fn()}
         />,
       );
+      // A new role starts with the first option, the folder list.
+      expect(screen.getByRole("radio", { name: "Folders" })).toBeChecked();
+      expect(screen.queryByRole("textbox", { name: "Pattern" })).toBeNull();
+    });
+
+    it("opens an existing pattern role in pattern mode", () => {
+      render(
+        <RoleDialog
+          {...baseProps}
+          roleType="projectRoles"
+          allowNameEdit={false}
+          initialName="dev"
+          initialPattern="dev-.*"
+          loadFolders={loadFolders}
+          onSubmit={vi.fn()}
+        />,
+      );
       expect(screen.getByRole("radio", { name: "Pattern" })).toBeChecked();
+      expect(screen.getByRole("textbox", { name: "Pattern" })).toHaveValue(
+        "dev-.*",
+      );
     });
 
     it("needs a folder, adds typed folders on Enter and submits them instead of a pattern", async () => {
@@ -355,7 +375,7 @@ describe("RoleDialog", () => {
           onSubmit={vi.fn()}
         />,
       );
-      expect(screen.getByRole("radio", { name: "Pattern" })).toBeChecked();
+      expect(screen.getByRole("radio", { name: "Agents" })).toBeChecked();
       expect(
         screen.queryByRole("radio", { name: "Folders" }),
       ).not.toBeInTheDocument();

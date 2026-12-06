@@ -76,6 +76,7 @@ class ManageRolesUITest {
         .clickAddRole()
         .waitForDialog()
         .dialogSetName("qa-role")
+        .dialogScopeToPattern()
         .dialogSetPattern("qa-.*")
         .dialogSelectTemplate("dev-template")
         .dialogPermissionDisabled(ITEM_READ)
@@ -107,6 +108,7 @@ class ManageRolesUITest {
         .waitForDialog()
         .dialogSetName("broken")
         .dialogTogglePermission(COMPUTER_CONFIGURE)
+        .dialogScopeToPattern()
         .dialogSetPattern("(")
         .dialogSubmitDisabled()
         .cancelDialog();
@@ -157,6 +159,7 @@ class ManageRolesUITest {
         .clickAddRole()
         .waitForDialog()
         .dialogSetName("builders")
+        .dialogScopeToPattern()
         .dialogSetPattern("build-.*")
         .dialogTogglePermission(ITEM_BUILD)
         .submitDialog()

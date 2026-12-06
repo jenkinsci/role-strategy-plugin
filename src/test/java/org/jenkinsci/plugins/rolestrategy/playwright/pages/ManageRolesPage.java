@@ -144,6 +144,12 @@ public class ManageRolesPage extends RoleStrategyPage<ManageRolesPage> {
     return this;
   }
 
+  /** Item and agent roles start with a folder or agent list; this switches the add dialog to a pattern. */
+  public ManageRolesPage dialogScopeToPattern() {
+    dialog().locator("label[for='rsp-role-scope-pattern']").click();
+    return this;
+  }
+
   public ManageRolesPage dialogScopeToFolders() {
     dialog().locator("label[for='rsp-role-scope-folders']").click();
     return this;
