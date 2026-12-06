@@ -9,10 +9,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.synopsys.arc.jenkins.plugins.rolestrategy.RoleType;
+import hudson.model.FreeStyleProject;
 import hudson.model.Item;
+import hudson.model.User;
+import hudson.security.ACL;
 import hudson.security.AbstractPasswordBasedSecurityRealm;
 import hudson.security.GroupDetails;
 import hudson.security.Permission;
+import java.lang.ref.WeakReference;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -25,7 +30,9 @@ import jenkins.model.Jenkins;
 import org.jenkinsci.plugins.rolestrategy.Settings;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.MemoryAssert;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 
@@ -335,5 +342,52 @@ class RoleMapCachingTest {
 
   private static Set<PermissionEntry> grantedOnTeamJob(RoleMap map, Role role) {
     return map.newMatchingRoleMap("team/job").getGrantedRolesEntries().get(role);
+  }
+
+  /**
+   * The kept item ACL holds the item, so it must not keep a deleted item in memory, but it is not lost while it is in
+   * use.
+   */
+  @Test
+  void itemAclDoesNotKeepADeletedItem(JenkinsRule j) throws Exception {
+    j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
+    Role builders = new Role("builders", Pattern.compile("job"), Set.of(Item.BUILD), null, null);
+    RoleBasedAuthorizationStrategy strategy = new RoleBasedAuthorizationStrategy(Map.of(RoleBasedAuthorizationStrategy.PROJECT,
+        new RoleMap(new TreeMap<>(Map.of(builders, Set.of(ALICE))))));
+    j.jenkins.setAuthorizationStrategy(strategy);
+    FreeStyleProject job = j.createFreeStyleProject("job");
+    assertTrue(strategy.getACL(job).hasPermission2(User.getById("alice", true).impersonate2(), Item.BUILD));
+
+    // While the ACL is in use, collecting garbage does not lose it.
+    ACL acl = strategy.getACL(job);
+    WeakReference<Object> garbage = new WeakReference<>(new Object());
+    MemoryAssert.assertGC(garbage, false);
+    assertSame(acl, strategy.getACL(job));
+    acl = null;
+
+    WeakReference<FreeStyleProject> deleted = new WeakReference<>(job);
+    job.delete();
+    job = null;
+    MemoryAssert.assertGC(deleted, false);
+  }
+
+  @Test
+  void itemAclIsReusedAndFollowsRoleChanges(JenkinsRule j) throws Exception {
+    j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
+    Role builders = new Role("builders", Pattern.compile("job"), Set.of(Item.BUILD), null, null);
+    RoleMap items = new RoleMap(new TreeMap<>(Map.of(builders, new HashSet<>())));
+    RoleBasedAuthorizationStrategy strategy = new RoleBasedAuthorizationStrategy(
+        Map.of(RoleBasedAuthorizationStrategy.PROJECT, items));
+    j.jenkins.setAuthorizationStrategy(strategy);
+    FreeStyleProject job = j.createFreeStyleProject("job");
+    Authentication alice = User.getById("alice", true).impersonate2();
+
+    ACL acl = strategy.getACL(job);
+    assertSame(acl, strategy.getACL(job));
+    assertSame(strategy.getRootACL(), strategy.getRootACL());
+    assertFalse(acl.hasPermission2(alice, Item.BUILD));
+
+    items.assignRole(builders, ALICE);
+    assertTrue(strategy.getACL(job).hasPermission2(alice, Item.BUILD));
   }
 }
