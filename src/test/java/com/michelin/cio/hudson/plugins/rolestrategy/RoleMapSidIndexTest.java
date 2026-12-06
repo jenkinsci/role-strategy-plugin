@@ -4,11 +4,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.synopsys.arc.jenkins.plugins.rolestrategy.Macro;
+import com.synopsys.arc.jenkins.plugins.rolestrategy.RoleMacroExtension;
 import com.synopsys.arc.jenkins.plugins.rolestrategy.RoleType;
+import hudson.model.FreeStyleProject;
 import hudson.model.Item;
 import hudson.security.AbstractPasswordBasedSecurityRealm;
+import hudson.security.AccessControlled;
 import hudson.security.GroupDetails;
 import hudson.security.Permission;
+import java.lang.reflect.Field;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Random;
@@ -22,6 +27,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.TestExtension;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 import org.springframework.security.core.userdetails.UserDetails;
 
@@ -137,6 +143,82 @@ class RoleMapSidIndexTest {
     assertTrue(matching.hasPermission(alice, Item.BUILD, RoleType.Project, null));
     matching.getGrantedRolesEntries().get(builders).remove(alice);
     assertFalse(matching.hasPermission(alice, Item.BUILD, RoleType.Project, null));
+  }
+
+  /** Macro roles are left out of the index, so a sid the index has no role for still gets their extension's answer. */
+  @Test
+  void macroRolesDecideAfterAnIndexMiss() throws Exception {
+    j.jenkins.setSecurityRealm(new Realm(new IdStrategy.CaseInsensitive(), new IdStrategy.CaseInsensitive()));
+    PermissionEntry alice = new PermissionEntry(AuthorizationType.USER, "alice");
+    PermissionEntry bob = new PermissionEntry(AuthorizationType.USER, "bob");
+    Role allow = new Role("@Allow", Pattern.compile(".*"), Set.of(Item.BUILD), null, null);
+    Role deny = new Role("@Deny", Pattern.compile(".*"), Set.of(Item.BUILD), null, null);
+    RoleMap map = new RoleMap(new TreeMap<>(Map.of(allow, Set.of(alice), deny, Set.of(bob))));
+    FreeStyleProject job = j.createFreeStyleProject("job");
+    clearMacroExtensionCache();
+    try {
+      assertTrue(map.hasPermission(new PermissionEntry(AuthorizationType.USER, "ALICE"), Item.BUILD, RoleType.Project, job));
+      assertFalse(map.hasPermission(bob, Item.BUILD, RoleType.Project, job));
+      // Macro roles grant nothing without an item.
+      assertFalse(map.hasPermission(alice, Item.BUILD, RoleType.Project, null));
+    } finally {
+      clearMacroExtensionCache();
+    }
+  }
+
+  /** Macro extensions are looked up once per JVM, so the extensions of a test need a fresh lookup. */
+  private static void clearMacroExtensionCache() throws ReflectiveOperationException {
+    Field cache = RoleMacroExtension.class.getDeclaredField("NAME_CACHE");
+    cache.setAccessible(true);
+    ((Map<?, ?>) cache.get(null)).clear();
+  }
+
+  /** Always grants. */
+  @TestExtension("macroRolesDecideAfterAnIndexMiss")
+  public static class AllowMacro extends RoleMacroExtension {
+    @Override
+    public String getName() {
+      return "Allow";
+    }
+
+    @Override
+    public boolean IsApplicable(RoleType roleType) {
+      return true;
+    }
+
+    @Override
+    public boolean hasPermission(PermissionEntry sid, Permission p, RoleType type, AccessControlled item, Macro macro) {
+      return true;
+    }
+
+    @Override
+    public String getDescription() {
+      return "Grants";
+    }
+  }
+
+  /** Always denies. */
+  @TestExtension("macroRolesDecideAfterAnIndexMiss")
+  public static class DenyMacro extends RoleMacroExtension {
+    @Override
+    public String getName() {
+      return "Deny";
+    }
+
+    @Override
+    public boolean IsApplicable(RoleType roleType) {
+      return true;
+    }
+
+    @Override
+    public boolean hasPermission(PermissionEntry sid, Permission p, RoleType type, AccessControlled item, Macro macro) {
+      return false;
+    }
+
+    @Override
+    public String getDescription() {
+      return "Denies";
+    }
   }
 
   @Test
