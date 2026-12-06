@@ -1,5 +1,6 @@
 package com.michelin.cio.hudson.plugins.rolestrategy;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -9,16 +10,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.synopsys.arc.jenkins.plugins.rolestrategy.RoleType;
 import hudson.model.Item;
+import hudson.security.AbstractPasswordBasedSecurityRealm;
+import hudson.security.GroupDetails;
 import hudson.security.Permission;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 import jenkins.model.Jenkins;
+import org.jenkinsci.plugins.rolestrategy.Settings;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.userdetails.UserDetails;
 
 @WithJenkins
 class RoleMapCachingTest {
@@ -196,6 +203,76 @@ class RoleMapCachingTest {
     map.addRole(new Role("team", Pattern.compile(".*"), Set.of(Jenkins.ADMINISTER), null, null));
     assertSame(readersAgain, map.getRole("team"));
     assertFalse(map.hasPermission(bob, Jenkins.ADMINISTER, RoleType.Project, null));
+  }
+
+  /**
+   * With user authorities treated as roles, a role removed while a check walks the roles grants nothing through an
+   * authority of its name. The realm removes it when the walk first loads the user's authorities.
+   */
+  @Test
+  void roleRemovedDuringTheWalkDoesNotGrantThroughAuthorities(JenkinsRule j) {
+    boolean treatAuthoritiesAsRoles = Settings.TREAT_USER_AUTHORITIES_AS_ROLES;
+    try {
+      Settings.TREAT_USER_AUTHORITIES_AS_ROLES = true;
+      Role first = new Role("first", Pattern.compile(".*"), Set.of(Item.BUILD), null, null);
+      Role removed = new Role("removed", Pattern.compile(".*"), Set.of(Item.BUILD), null, null);
+      RoleMap map = new RoleMap(new TreeMap<>(Map.of(first, Set.of(), removed, Set.of())));
+      j.jenkins.setSecurityRealm(new AuthoritiesRealm("removed", () -> map.removeRole(removed)));
+
+      assertFalse(map.hasPermission(ALICE, Item.BUILD, RoleType.Project, null));
+      assertFalse(map.hasPermission(ALICE, Item.BUILD, RoleType.Project, null));
+    } finally {
+      Settings.TREAT_USER_AUTHORITIES_AS_ROLES = treatAuthoritiesAsRoles;
+    }
+  }
+
+  /** Checks iterate the sid sets while they can change, which must not throw. */
+  @Test
+  void sidSetsCanChangeWhileIterated(JenkinsRule j) {
+    PermissionEntry bob = new PermissionEntry(AuthorizationType.USER, "bob");
+    PermissionEntry carol = new PermissionEntry(AuthorizationType.USER, "carol");
+    Role role = new Role("builders", Pattern.compile(".*"), Set.of(Item.BUILD), null, null);
+    RoleMap map = new RoleMap(new TreeMap<>(Map.of(role, Set.of(ALICE, bob))));
+    for (RoleMap m : new RoleMap[] {map, map.newMatchingRoleMap("job")}) {
+      Set<PermissionEntry> sids = m.getGrantedRolesEntries().get(role);
+      Iterator<PermissionEntry> iterator = sids.iterator();
+      iterator.next();
+      sids.add(carol);
+      sids.remove(carol);
+      assertDoesNotThrow(iterator::next);
+    }
+  }
+
+  /** Gives every user one authority, and runs {@code onFirstLoad} the first time it loads a user. */
+  private static final class AuthoritiesRealm extends AbstractPasswordBasedSecurityRealm {
+    private final String authority;
+    private Runnable onFirstLoad;
+
+    AuthoritiesRealm(String authority, Runnable onFirstLoad) {
+      this.authority = authority;
+      this.onFirstLoad = onFirstLoad;
+    }
+
+    @Override
+    protected UserDetails authenticate2(String username, String password) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public UserDetails loadUserByUsername2(String username) {
+      if (onFirstLoad != null) {
+        Runnable run = onFirstLoad;
+        onFirstLoad = null;
+        run.run();
+      }
+      return new org.springframework.security.core.userdetails.User(username, "", List.of(
+          new SimpleGrantedAuthority(authority)));
+    }
+
+    @Override
+    public GroupDetails loadGroupByGroupname2(String groupname, boolean fetchMembers) {
+      throw new UnsupportedOperationException();
+    }
   }
 
   private static Set<PermissionEntry> grantedOnTeamJob(RoleMap map, Role role) {

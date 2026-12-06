@@ -176,7 +176,10 @@ public class RoleMap {
   public RoleMap(@NonNull SortedMap<Role, Set<PermissionEntry>> grantedRoles) {
     this();
     for (Map.Entry<Role, Set<PermissionEntry>> entry : grantedRoles.entrySet()) {
-      this.grantedRoles.put(entry.getKey(), new SidSet(entry.getKey(), new HashSet<>(entry.getValue())));
+      // Checks iterate the sets while they can change, so they must not throw ConcurrentModificationException.
+      Set<PermissionEntry> sids = ConcurrentHashMap.newKeySet();
+      sids.addAll(entry.getValue());
+      this.grantedRoles.put(entry.getKey(), new SidSet(entry.getKey(), sids));
     }
   }
 
@@ -202,16 +205,12 @@ public class RoleMap {
        * First checks if there is a dedicated match for user/group.
        * If not checks if there is an entry for either.
        *
-       * @param current The current role
+       * @param entries The sids assigned to the current role
        * @param entry The permission entry to check
        * @return The PermissionEntry that matched or null if nothing matched.
        */
       @CheckForNull
-      private PermissionEntry hasPermission(Role current, PermissionEntry entry) {
-        Set<PermissionEntry> entries = sidsOf(current);
-        if (entries == null) {
-          return null;
-        }
+      private PermissionEntry hasPermission(Set<PermissionEntry> entries, PermissionEntry entry) {
         if (entries.contains(entry)) {
           return entry;
         }
@@ -232,7 +231,12 @@ public class RoleMap {
       @Override
       public void perform(Role current) {
         if (hasAnyEnabled(current, implying)) {
-          PermissionEntry entry = hasPermission(current, sid);
+          Set<PermissionEntry> entries = sidsOf(current);
+          if (entries == null) {
+            // Removed or replaced since the walk started, so it grants nothing, through its sids or the authorities.
+            return;
+          }
+          PermissionEntry entry = hasPermission(entries, sid);
           if (entry != null) {
             // Handle roles macro
             if (Macro.isMacro(current)) {
