@@ -7,18 +7,20 @@ import { PermissionList } from "../common/components/PermissionList.tsx";
 import type { PermissionGroup } from "../common/types/permission.ts";
 import type { RoleTypeKey } from "../common/types/role.ts";
 import type { PermissionTemplate } from "../common/types/template.ts";
-import { FolderPicker, withPendingFolder } from "./FolderPicker.tsx";
+import { ScopePicker, withPendingName } from "./ScopePicker.tsx";
 
 export interface RoleDialogResult {
   name: string;
   pattern?: string;
   /** Set instead of {@link pattern} for a folder-scoped item role. */
   folders?: string[];
+  /** Set instead of {@link pattern} for an agent-scoped agent role. */
+  agents?: string[];
   template?: string;
   permissionIds: string[];
 }
 
-type Scope = "pattern" | "folders";
+type Scope = "pattern" | "names";
 
 interface RoleDialogProps {
   roleType: RoleTypeKey;
@@ -37,6 +39,10 @@ interface RoleDialogProps {
   initialFolders?: string[];
   /** Folder suggestions for the folder picker; item roles only. */
   loadFolders?: (query: string, max: number) => Promise<string[]>;
+  /** Non-empty for an existing agent-scoped agent role. */
+  initialAgents?: string[];
+  /** Agent suggestions for the agent picker; agent roles only. */
+  loadAgents?: (query: string, max: number) => Promise<string[]>;
   initialTemplateName: string;
   initialPermissionIds: string[];
   onCancel: () => void;
@@ -57,6 +63,8 @@ export function RoleDialog({
   initialPattern,
   initialFolders = [],
   loadFolders,
+  initialAgents = [],
+  loadAgents,
   initialTemplateName,
   initialPermissionIds,
   onCancel,
@@ -64,10 +72,27 @@ export function RoleDialog({
 }: RoleDialogProps) {
   const [name, setName] = useState(initialName);
   const [pattern, setPattern] = useState(initialPattern);
-  const [folders, setFolders] = useState<string[]>(initialFolders);
-  const [folderInput, setFolderInput] = useState("");
+  // Item roles can list folders and agent roles agents instead of a pattern.
+  const scopeKind =
+    roleType === "projectRoles" && loadFolders
+      ? "folder"
+      : roleType === "slaveRoles" && loadAgents
+        ? "agent"
+        : null;
+  const loadNames = scopeKind === "folder" ? loadFolders : loadAgents;
+  const scopeLabel = scopeKind === "folder" ? "Folders" : "Agents";
+  const initialNames =
+    scopeKind === "folder"
+      ? initialFolders
+      : scopeKind === "agent"
+        ? initialAgents
+        : [];
+  const [names, setNames] = useState<string[]>(initialNames);
+  const [nameInput, setNameInput] = useState("");
+  // A new role starts with the list, the first option; an existing role
+  // opens with the scope it has. Only the add dialog allows editing the name.
   const [scope, setScope] = useState<Scope>(
-    initialFolders.length > 0 ? "folders" : "pattern",
+    allowNameEdit || initialNames.length > 0 ? "names" : "pattern",
   );
   const [patternError, setPatternError] = useState<string | null>(null);
   const [templateName, setTemplateName] = useState(initialTemplateName);
@@ -79,9 +104,8 @@ export function RoleDialog({
   // Invalidates in-flight pattern checks once the field is edited again.
   const patternCheckSeq = useRef(0);
 
-  const hasFolders = roleType === "projectRoles" && loadFolders !== undefined;
-  const usesFolders = hasFolders && scope === "folders";
-  const hasPattern = roleType !== "globalRoles" && !usesFolders;
+  const usesNames = scopeKind !== null && scope === "names";
+  const hasPattern = roleType !== "globalRoles" && !usesNames;
   const hasTemplates = roleType === "projectRoles" && templates.length > 0;
 
   // Validation runs on blur only, never mid-typing, and only ever disables
@@ -122,15 +146,16 @@ export function RoleDialog({
   const nameHasComma = trimmedName.includes(",");
   const patternInvalid =
     hasPattern && (pattern.trim() === "" || patternError !== null);
-  // A folder typed but not added yet still counts, and is saved with the rest.
-  const submittedFolders = withPendingFolder(folders, folderInput);
-  const foldersInvalid = usesFolders && submittedFolders.length === 0;
+  // A name typed but not added yet still counts, and is saved with the rest.
+  const submittedNames =
+    scopeKind === null ? names : withPendingName(scopeKind, names, nameInput);
+  const namesInvalid = usesNames && submittedNames.length === 0;
   const canSubmit =
     trimmedName !== "" &&
     !nameTaken &&
     !nameHasComma &&
     !patternInvalid &&
-    !foldersInvalid &&
+    !namesInvalid &&
     !submitting;
 
   // A bound template dictates the permissions; show its set read-only.
@@ -151,7 +176,9 @@ export function RoleDialog({
       await onSubmit({
         name: trimmedName,
         pattern: hasPattern ? pattern.trim() : undefined,
-        folders: usesFolders ? submittedFolders : undefined,
+        folders:
+          usesNames && scopeKind === "folder" ? submittedNames : undefined,
+        agents: usesNames && scopeKind === "agent" ? submittedNames : undefined,
         template: boundTemplate ? boundTemplate.name : undefined,
         permissionIds: boundTemplate ? [] : Array.from(selected),
       });
@@ -212,7 +239,7 @@ export function RoleDialog({
             </div>
           )}
         </div>
-        {hasFolders && (
+        {scopeKind && (
           <div className="jenkins-form-item">
             <div className="jenkins-form-label" id="rsp-role-scope-label">
               Applies to
@@ -224,22 +251,22 @@ export function RoleDialog({
             >
               {(
                 [
-                  ["folders", "Folders"],
-                  ["pattern", "Pattern"],
+                  ["names", `${scopeKind}s`, scopeLabel],
+                  ["pattern", "pattern", "Pattern"],
                 ] as const
-              ).map(([value, label]) => (
+              ).map(([value, idSuffix, label]) => (
                 <span key={value} className="jenkins-radio">
                   <input
                     type="radio"
                     className="jenkins-radio__input"
-                    id={`rsp-role-scope-${value}`}
+                    id={`rsp-role-scope-${idSuffix}`}
                     name="rsp-role-scope"
                     checked={scope === value}
                     onChange={() => setScope(value)}
                   />
                   <label
                     className="jenkins-radio__label"
-                    htmlFor={`rsp-role-scope-${value}`}
+                    htmlFor={`rsp-role-scope-${idSuffix}`}
                   >
                     {label}
                   </label>
@@ -248,22 +275,28 @@ export function RoleDialog({
             </div>
           </div>
         )}
-        {usesFolders && loadFolders && (
+        {usesNames && scopeKind && loadNames && (
           <div className="jenkins-form-item">
-            <label className="jenkins-form-label" htmlFor="rsp-role-folder">
-              Folders
+            <label
+              className="jenkins-form-label"
+              htmlFor={`rsp-role-${scopeKind}`}
+            >
+              {scopeLabel}
             </label>
-            <FolderPicker
-              inputId="rsp-role-folder"
-              folders={folders}
-              onChange={setFolders}
-              input={folderInput}
-              onInputChange={setFolderInput}
-              loadFolders={loadFolders}
+            <ScopePicker
+              kind={scopeKind}
+              inputId={`rsp-role-${scopeKind}`}
+              names={names}
+              onChange={setNames}
+              input={nameInput}
+              onInputChange={setNameInput}
+              loadNames={loadNames}
             />
             <div className="jenkins-form-description">
-              {foldersInvalid ? "Add at least one folder. " : ""}
-              The role applies to each folder and to everything inside it.
+              {namesInvalid ? `Add at least one ${scopeKind}. ` : ""}
+              {scopeKind === "folder"
+                ? "The role applies to each folder and to everything inside it."
+                : "The role applies to each agent listed."}
             </div>
           </div>
         )}

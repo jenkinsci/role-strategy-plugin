@@ -76,6 +76,7 @@ class ManageRolesUITest {
         .clickAddRole()
         .waitForDialog()
         .dialogSetName("qa-role")
+        .dialogScopeToPattern()
         .dialogSetPattern("qa-.*")
         .dialogSelectTemplate("dev-template")
         .dialogPermissionDisabled(ITEM_READ)
@@ -107,6 +108,7 @@ class ManageRolesUITest {
         .waitForDialog()
         .dialogSetName("broken")
         .dialogTogglePermission(COMPUTER_CONFIGURE)
+        .dialogScopeToPattern()
         .dialogSetPattern("(")
         .dialogSubmitDisabled()
         .cancelDialog();
@@ -157,6 +159,7 @@ class ManageRolesUITest {
         .clickAddRole()
         .waitForDialog()
         .dialogSetName("builders")
+        .dialogScopeToPattern()
         .dialogSetPattern("build-.*")
         .dialogTogglePermission(ITEM_BUILD)
         .submitDialog()
@@ -192,5 +195,32 @@ class ManageRolesUITest {
     Role role = ((RoleBasedAuthorizationStrategy) j.jenkins.getAuthorizationStrategy())
         .getRoleMap(RoleType.Project).getRole("special-builders");
     assertThat(role.getFolders(), contains("Team/Special"));
+  }
+
+  @Test
+  @DisplayName("adds an agent role scoped to a list of agents and shows only that agent")
+  void addAgentScopedAgentRole(JenkinsRule j, Page page) throws Exception {
+    ManageRolesPage roles = open(j, page);
+    j.createSlave("linux-1", null, null);
+    j.createSlave("linux-10", null, null);
+
+    roles.selectTab("Agent roles")
+        .clickAddRole()
+        .waitForDialog()
+        .dialogSetName("linux-builders")
+        .dialogScopeToAgents()
+        .dialogAddAgent("linux-1")
+        .dialogTogglePermission(COMPUTER_CONFIGURE)
+        .submitDialog()
+        .hasRoleCard("linux-builders")
+        .roleCardHasAgent("linux-builders", "linux-1")
+        .clickAgentChip("linux-builders", "linux-1")
+        .matchingDialogContainsText("linux-1")
+        .matchingDialogDoesNotContainText("linux-10")
+        .closeMatchingDialog();
+
+    Role role = ((RoleBasedAuthorizationStrategy) j.jenkins.getAuthorizationStrategy())
+        .getRoleMap(RoleType.Slave).getRole("linux-builders");
+    assertThat(role.getAgents(), contains("linux-1"));
   }
 }

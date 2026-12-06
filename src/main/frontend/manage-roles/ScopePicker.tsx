@@ -6,19 +6,23 @@ const MAX_SUGGESTIONS = 20;
 // Waits for a pause in typing before asking the backend for suggestions.
 const SUGGEST_DELAY_MS = 200;
 
-interface FolderPickerProps {
+/** What a scoped role lists: folders for item roles, agents for agent roles. */
+export type ScopeKind = "folder" | "agent";
+
+interface ScopePickerProps {
+  kind: ScopeKind;
   /** Id for the text input, so the dialog's form label can point at it. */
   inputId: string;
-  folders: string[];
-  onChange: (folders: string[]) => void;
+  names: string[];
+  onChange: (names: string[]) => void;
   /**
    * Text typed but not added yet. The dialog owns it so that saving can
-   * include a folder the user typed without pressing Enter.
+   * include a name the user typed without pressing Enter.
    */
   input: string;
   onInputChange: (input: string) => void;
-  /** Folder full names containing the query; empty query lists all. */
-  loadFolders: (query: string, max: number) => Promise<string[]>;
+  /** Names containing the query; empty query lists all. */
+  loadNames: (query: string, max: number) => Promise<string[]>;
 }
 
 /**
@@ -43,26 +47,54 @@ export function normalizeFolder(value: string): string {
   return javaTrim(javaTrim(value).replace(/^\/+|\/+$/g, ""));
 }
 
-/** Adds the typed folder to the list unless it is blank or already listed. */
-export function withPendingFolder(folders: string[], input: string): string[] {
-  const pending = normalizeFolder(input);
-  if (pending === "" || folders.includes(pending)) return folders;
-  return [...folders, pending].sort();
+/** Strips the whitespace the backend ignores (Role.normalizeAgents). */
+export function normalizeAgent(value: string): string {
+  return javaTrim(value);
 }
 
+function normalize(kind: ScopeKind, value: string): string {
+  return kind === "folder" ? normalizeFolder(value) : normalizeAgent(value);
+}
+
+/** Adds the typed name to the list unless it is blank or already listed. */
+export function withPendingName(
+  kind: ScopeKind,
+  names: string[],
+  input: string,
+): string[] {
+  const pending = normalize(kind, input);
+  if (pending === "" || names.includes(pending)) return names;
+  return [...names, pending].sort();
+}
+
+const TEXT = {
+  folder: {
+    list: "Selected folders",
+    placeholder: "For example Team/Special",
+    add: "Add folder",
+  },
+  agent: {
+    list: "Selected agents",
+    placeholder: "For example linux-1",
+    add: "Add agent",
+  },
+} as const;
+
 /**
- * Chooses the folders a folder-scoped item role applies to. Suggestions come
- * from existing folders, but any full item name can be typed, so roles can be
- * set up before the folder exists.
+ * Chooses the folders a folder-scoped item role, or the agents an
+ * agent-scoped agent role, applies to. Suggestions come from existing folders
+ * or agents, but any name can be typed, so roles can be set up before the
+ * folder or agent exists.
  */
-export function FolderPicker({
+export function ScopePicker({
+  kind,
   inputId,
-  folders,
+  names,
   onChange,
   input,
   onInputChange,
-  loadFolders,
-}: FolderPickerProps) {
+  loadNames,
+}: ScopePickerProps) {
   const id = useId();
   const listId = `${id}-suggestions`;
   const inputRef = useRef<HTMLInputElement>(null);
@@ -71,41 +103,42 @@ export function FolderPicker({
   // the unfiltered list is the most expensive query.
   const [active, setActive] = useState(false);
   const [announcement, setAnnouncement] = useState("");
+  const text = TEXT[kind];
 
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const result = await loadFolders(input.trim(), MAX_SUGGESTIONS);
+        const result = await loadNames(input.trim(), MAX_SUGGESTIONS);
         if (!cancelled) setSuggestions(result);
       } catch (err) {
         // Suggestions are a convenience; typing a name still works.
-        console.error("Failed to load folder suggestions", err);
+        console.error(`Failed to load ${kind} suggestions`, err);
       }
     }, SUGGEST_DELAY_MS);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [active, input, loadFolders]);
+  }, [active, input, kind, loadNames]);
 
-  const pending = normalizeFolder(input);
-  const canAdd = pending !== "" && !folders.includes(pending);
+  const pending = normalize(kind, input);
+  const canAdd = pending !== "" && !names.includes(pending);
 
   const add = () => {
     if (pending === "") return;
-    // A folder that is already listed needs no change; just clear the field.
+    // A name that is already listed needs no change; just clear the field.
     if (canAdd) {
-      onChange(withPendingFolder(folders, input));
+      onChange(withPendingName(kind, names, input));
       setAnnouncement(`Added ${pending}`);
     }
     onInputChange("");
   };
 
-  const remove = (folder: string) => {
-    onChange(folders.filter((f) => f !== folder));
-    setAnnouncement(`Removed ${folder}`);
+  const remove = (name: string) => {
+    onChange(names.filter((n) => n !== name));
+    setAnnouncement(`Removed ${name}`);
     // The clicked button is gone; keep focus inside the dialog.
     inputRef.current?.focus();
   };
@@ -113,24 +146,24 @@ export function FolderPicker({
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     // Enter that confirms an IME composition must not add a half-typed name.
     if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-      // Enter adds the folder rather than submitting the role dialog.
+      // Enter adds the name rather than submitting the role dialog.
       e.preventDefault();
       add();
     }
   };
 
   return (
-    <div className="rsp-folder-picker">
-      {folders.length > 0 && (
-        <ul className="rsp-folder-picker__list" aria-label="Selected folders">
-          {folders.map((folder) => (
-            <li key={folder} className="rsp-folder-picker__chip">
-              <span className="rsp-folder-picker__name">{folder}</span>
+    <div className="rsp-scope-picker">
+      {names.length > 0 && (
+        <ul className="rsp-scope-picker__list" aria-label={text.list}>
+          {names.map((name) => (
+            <li key={name} className="rsp-scope-picker__chip">
+              <span className="rsp-scope-picker__name">{name}</span>
               <button
                 type="button"
-                className="rsp-folder-picker__remove"
-                aria-label={`Remove ${folder}`}
-                onClick={() => remove(folder)}
+                className="rsp-scope-picker__remove"
+                aria-label={`Remove ${name}`}
+                onClick={() => remove(name)}
               >
                 <CloseIcon />
               </button>
@@ -138,7 +171,7 @@ export function FolderPicker({
           ))}
         </ul>
       )}
-      <div className="rsp-folder-picker__add">
+      <div className="rsp-scope-picker__add">
         <input
           ref={inputRef}
           id={inputId}
@@ -146,14 +179,14 @@ export function FolderPicker({
           className="jenkins-input"
           list={listId}
           value={input}
-          placeholder="For example Team/Special"
+          placeholder={text.placeholder}
           onFocus={() => setActive(true)}
           onChange={(e) => onInputChange(e.target.value)}
           onKeyDown={handleKeyDown}
         />
         <datalist id={listId}>
           {suggestions
-            .filter((s) => !folders.includes(s))
+            .filter((s) => !names.includes(s))
             .map((s) => (
               <option key={s} value={s} />
             ))}
@@ -164,7 +197,7 @@ export function FolderPicker({
           onClick={add}
           disabled={!canAdd}
         >
-          Add folder
+          {text.add}
         </button>
       </div>
       <div className="rsp-visually-hidden" role="status" aria-live="polite">

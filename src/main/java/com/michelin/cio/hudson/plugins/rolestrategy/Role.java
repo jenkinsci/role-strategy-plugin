@@ -78,6 +78,15 @@ public final class Role implements Comparable {
   private final SortedSet<String> folders;
 
   /**
+   * Names of the agents this role is scoped to, or {@code null} when the role matches by {@link #pattern}.
+   *
+   * <p>An agent-scoped role applies to exactly the listed agents, so no regular expression is evaluated when checking
+   * permissions. Like {@link #folders}, {@link #pattern} still holds an equivalent regular expression.
+   */
+  @CheckForNull
+  private final SortedSet<String> agents;
+
+  /**
    * Role description (optional).
    */
   @CheckForNull
@@ -169,7 +178,7 @@ public final class Role implements Comparable {
    * @param templateName   True to mark this role as generated
    */
   public Role(String name, Pattern pattern, Set<Permission> permissions, @CheckForNull String description, String templateName) {
-    this(name, pattern, null, permissions, description, templateName);
+    this(name, pattern, null, null, permissions, description, templateName);
   }
 
   /**
@@ -194,14 +203,39 @@ public final class Role implements Comparable {
     if (normalized.isEmpty()) {
       throw new IllegalArgumentException("A folder-scoped role needs at least one folder");
     }
-    return new Role(name, folderPattern(normalized), normalized, permissions, description, templateName);
+    return new Role(name, folderPattern(normalized), normalized, null, permissions, description, templateName);
   }
 
-  private Role(String name, Pattern pattern, @CheckForNull SortedSet<String> folders, Set<Permission> permissions,
-      @CheckForNull String description, String templateName) {
+  /**
+   * Create an agent role scoped to a list of agents instead of a pattern.
+   *
+   * <p>The role applies to each listed agent, compared by exact name. Surrounding whitespace is ignored.
+   *
+   * @param name        The role name
+   * @param agents      Names of the agents the role applies to; must contain at least one non-blank entry
+   * @param permissions The {@link Permission}s associated to the role. {@code null} permissions will be ignored.
+   * @param description A description for the role
+   * @return the new role
+   * @throws IllegalArgumentException if {@code agents} has no usable entry
+   */
+  @Restricted(NoExternalUse.class)
+  @NonNull
+  public static Role forAgents(String name, @NonNull Collection<String> agents, Set<Permission> permissions,
+      @CheckForNull String description) {
+    SortedSet<String> normalized = normalizeAgents(agents);
+    if (normalized.isEmpty()) {
+      throw new IllegalArgumentException("An agent-scoped role needs at least one agent");
+    }
+    return new Role(name, agentPattern(normalized), null, normalized, permissions, description, "");
+  }
+
+  private Role(String name, Pattern pattern, @CheckForNull SortedSet<String> folders,
+      @CheckForNull SortedSet<String> agents, Set<Permission> permissions, @CheckForNull String description,
+      String templateName) {
     this.name = name;
     this.pattern = pattern;
     this.folders = folders;
+    this.agents = agents;
     this.folderLookup = folders != null && folders.size() > FOLDER_LOOKUP_THRESHOLD ? Set.copyOf(folders) : null;
     this.longestFolder = folders == null ? 0 : folders.stream().mapToInt(String::length).max().orElse(0);
     this.description = description;
@@ -268,12 +302,36 @@ public final class Role implements Comparable {
   }
 
   /**
+   * Names of the agents an agent-scoped role applies to.
+   *
+   * @return the agents, or {@code null} when the role matches by {@link #getPattern()}
+   */
+  @Restricted(NoExternalUse.class)
+  @CheckForNull
+  public SortedSet<String> getAgents() {
+    return agents == null ? null : Collections.unmodifiableSortedSet(agents);
+  }
+
+  /**
+   * Whether this role is scoped to a list of agents rather than to a pattern.
+   *
+   * @return {@code true} for an agent-scoped role
+   */
+  @Restricted(NoExternalUse.class)
+  public boolean isAgentScoped() {
+    return agents != null;
+  }
+
+  /**
    * Checks whether this role applies to the item or agent with the given name.
    *
    * @param name the full name of an item, or the name of an agent
    * @return {@code true} if the role applies to it
    */
   public boolean matches(@NonNull String name) {
+    if (agents != null) {
+      return agents.contains(name);
+    }
     if (folders == null) {
       return pattern.matcher(name).matches();
     }
@@ -305,12 +363,15 @@ public final class Role implements Comparable {
   /**
    * Human readable description of what this role applies to, for messages shown to users.
    *
-   * @return the folder list for a folder-scoped role, otherwise the pattern
+   * @return the folder or agent list for a role scoped to one, otherwise the pattern
    */
   @Restricted(NoExternalUse.class)
   @NonNull
   public String getScopeDescription() {
-    return folders == null ? pattern.pattern() : String.join(", ", folders);
+    if (folders != null) {
+      return String.join(", ", folders);
+    }
+    return agents == null ? pattern.pattern() : String.join(", ", agents);
   }
 
   /**
@@ -346,6 +407,32 @@ public final class Role implements Comparable {
       }
     }
     return result;
+  }
+
+  /**
+   * Normalizes agent names entered by users or read from configuration: trims whitespace and drops empty entries.
+   *
+   * @param agents the raw agent names
+   * @return the normalized, sorted, de-duplicated agent names
+   */
+  @NonNull
+  @Restricted(NoExternalUse.class)
+  public static SortedSet<String> normalizeAgents(@CheckForNull Collection<String> agents) {
+    SortedSet<String> result = new TreeSet<>();
+    if (agents == null) {
+      return result;
+    }
+    for (String agent : agents) {
+      if (agent != null && !agent.trim().isEmpty()) {
+        result.add(agent.trim());
+      }
+    }
+    return result;
+  }
+
+  /** The regular expression equivalent to an agent scope, kept for {@link #getPattern()} callers and older versions. */
+  private static Pattern agentPattern(SortedSet<String> agents) {
+    return Pattern.compile("^(?:" + agents.stream().map(Pattern::quote).collect(Collectors.joining("|")) + ")$");
   }
 
   /**
@@ -475,6 +562,7 @@ public final class Role implements Comparable {
     hash = 53 * hash + (this.name != null ? this.name.hashCode() : 0);
     hash = 53 * hash + (this.pattern != null ? this.pattern.hashCode() : 0);
     hash = 53 * hash + Objects.hashCode(this.folders);
+    hash = 53 * hash + Objects.hashCode(this.agents);
     hash = 53 * hash + this.permissions.hashCode();
     return hash;
   }
@@ -498,6 +586,9 @@ public final class Role implements Comparable {
       return false;
     }
     if (!Objects.equals(this.folders, other.folders)) {
+      return false;
+    }
+    if (!Objects.equals(this.agents, other.agents)) {
       return false;
     }
     return Objects.equals(this.permissions, other.permissions);

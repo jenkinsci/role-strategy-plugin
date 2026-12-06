@@ -662,12 +662,46 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
     Set<Permission> permissionSet = PermissionHelper.fromStrings(Arrays.asList(permissionIds.split(",")), true);
     Role role;
     try {
-      role = Role.forFolders(roleName, Arrays.asList(folders.split(FOLDER_SEPARATOR)), permissionSet, null, null);
+      role = Role.forFolders(roleName, Arrays.asList(folders.split(NAME_SEPARATOR)), permissionSet, null, null);
     } catch (IllegalArgumentException e) {
       Stapler.getCurrentResponse2().sendError(HttpServletResponse.SC_BAD_REQUEST, "At least one folder is required.");
       return;
     }
     saveRole(PROJECT, role, Util.fixEmptyAndTrim(template), Boolean.parseBoolean(overwrite));
+  }
+
+  /**
+   * API method to add an agent role scoped to a list of agents rather than to a pattern.
+   *
+   * <p>The role applies to each listed agent, compared by exact name. Agents that do not exist yet are accepted. Like
+   * {@link #doAddRole}, an overwritten role keeps its assignments.
+   *
+   * <p>Example:
+   * {@code curl -X POST localhost:8080/role-strategy/strategy/addAgentScopedRole --data "roleName=linux-builders&
+   * permissionIds=hudson.model.Computer.Build&overwrite=true&agents=linux-1%0Alinux-2"}
+   *
+   * @param roleName      Name of role
+   * @param permissionIds Comma separated list of IDs for given roleName
+   * @param overwrite     Overwrite existing role
+   * @param agents        Names of the agents, separated by line breaks
+   * @throws IOException In case saving changes fails
+   */
+  @RequirePOST
+  @Restricted(NoExternalUse.class)
+  public void doAddAgentScopedRole(@QueryParameter(required = true) String roleName,
+      @QueryParameter(required = true) String permissionIds,
+      @QueryParameter(required = true) String overwrite,
+      @QueryParameter(required = true) String agents) throws IOException {
+    checkPermByRoleTypeForUpdates(SLAVE);
+    Set<Permission> permissionSet = PermissionHelper.fromStrings(Arrays.asList(permissionIds.split(",")), true);
+    Role role;
+    try {
+      role = Role.forAgents(roleName, Arrays.asList(agents.split(NAME_SEPARATOR)), permissionSet, null);
+    } catch (IllegalArgumentException e) {
+      Stapler.getCurrentResponse2().sendError(HttpServletResponse.SC_BAD_REQUEST, "At least one agent is required.");
+      return;
+    }
+    saveRole(SLAVE, role, null, Boolean.parseBoolean(overwrite));
   }
 
   private void saveRole(String type, Role role, @CheckForNull String templateName, boolean overwrite) throws IOException {
@@ -1080,6 +1114,9 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
       if (role.isFolderScoped()) {
         responseJson.put("folders", JSONArray.fromObject(role.getFolders()));
       }
+      if (role.isAgentScoped()) {
+        responseJson.put("agents", JSONArray.fromObject(role.getAgents()));
+      }
       Map<Role, Set<PermissionEntry>> grantedRoleMap = roleMap.getGrantedRolesEntries();
       responseJson.put("sids", grantedRoleMap.get(role));
       if (type.equals(RoleBasedAuthorizationStrategy.PROJECT)) {
@@ -1354,13 +1391,13 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
     writer.close();
   }
 
-  private static final int DEFAULT_MAX_FOLDERS = 20;
+  private static final int DEFAULT_MAX_NAMES = 20;
 
   /**
-   * Separates folders in a submitted list. Only CR and LF count: {@code \R} also splits on U+2028 and U+2029, which
-   * can be part of an item name.
+   * Separates folders or agents in a submitted list. Only CR and LF count: {@code \R} also splits on U+2028 and
+   * U+2029, which can be part of an item name.
    */
-  private static final String FOLDER_SEPARATOR = "\\r\\n|[\\r\\n]";
+  private static final String NAME_SEPARATOR = "\\r\\n|[\\r\\n]";
 
   /**
    * API method to list folders, for choosing the scope of a folder-scoped item role.
@@ -1382,7 +1419,7 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
   @Restricted(NoExternalUse.class)
   public void doGetFolders(@QueryParameter String query, @QueryParameter int max) throws IOException {
     checkPerms(ITEM_ROLES_ADMIN);
-    int limit = max > 0 ? max : DEFAULT_MAX_FOLDERS;
+    int limit = max > 0 ? max : DEFAULT_MAX_NAMES;
     String needle = Util.fixNull(query).trim().toLowerCase(Locale.ROOT);
     List<String> folders = new ArrayList<>();
     for (Item item : Jenkins.get().allItems(Item.class,
@@ -1393,6 +1430,45 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
     JSONObject responseJson = new JSONObject();
     responseJson.put("folders", folders.subList(0, Math.min(limit, folders.size())));
     responseJson.put("count", folders.size());
+    StaplerResponse2 response = Stapler.getCurrentResponse2();
+    response.setContentType("application/json;charset=UTF-8");
+    Writer writer = response.getWriter();
+    responseJson.write(writer);
+    writer.close();
+  }
+
+  /**
+   * API method to list agents, for choosing the scope of an agent-scoped agent role.
+   *
+   * <p>
+   * Lists the names of agents whose name contains {@code query}, ignoring case. The built-in node has no name to list.
+   *
+   * <p>
+   * Example: {@code curl -X GET localhost:8080/role-strategy/strategy/getAgents?query=linux&max=20}
+   *
+   * @param query Text the name must contain; empty or missing lists all agents
+   * @param max   Maximum number of names to return; missing or not positive means 20.
+   *              {@code count} in the response is the total number of matches, so callers can tell when the list
+   *              was cut short.
+   * @throws IOException when unable to write response
+   */
+  @GET
+  @Restricted(NoExternalUse.class)
+  public void doGetAgents(@QueryParameter String query, @QueryParameter int max) throws IOException {
+    checkPerms(AGENT_ROLES_ADMIN);
+    int limit = max > 0 ? max : DEFAULT_MAX_NAMES;
+    String needle = Util.fixNull(query).trim().toLowerCase(Locale.ROOT);
+    List<String> agents = new ArrayList<>();
+    for (Node node : Jenkins.get().getNodes()) {
+      String name = node.getNodeName();
+      if (name.toLowerCase(Locale.ROOT).contains(needle)) {
+        agents.add(name);
+      }
+    }
+    Collections.sort(agents);
+    JSONObject responseJson = new JSONObject();
+    responseJson.put("agents", agents.subList(0, Math.min(limit, agents.size())));
+    responseJson.put("count", agents.size());
     StaplerResponse2 response = Stapler.getCurrentResponse2();
     response.setContentType("application/json;charset=UTF-8");
     Writer writer = response.getWriter();
@@ -1539,6 +1615,16 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
               }
               writer.endNode();
             }
+            SortedSet<String> agents = role.getAgents();
+            if (agents != null) {
+              writer.startNode("agents");
+              for (String agent : agents) {
+                writer.startNode("agent");
+                writer.setValue(agent);
+                writer.endNode();
+              }
+              writer.endNode();
+            }
 
             writer.endNode();
           }
@@ -1640,11 +1726,31 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
               reader.moveUp();
             }
 
-            // Only item roles can be folder-scoped; anything else, or an empty list, keeps the stored pattern.
+            List<String> agents = null;
+            next = ((ExtendedHierarchicalStreamReader) reader).peekNextChild();
+            if (next != null && next.equals("agents")) {
+              agents = new ArrayList<>();
+              reader.moveDown();
+              while (reader.hasMoreChildren()) {
+                reader.moveDown();
+                agents.add(reader.getValue());
+                reader.moveUp();
+              }
+              reader.moveUp();
+            }
+
+            // Only item roles can be folder-scoped and only agent roles agent-scoped; anything else, or an empty list,
+            // keeps the stored pattern.
             SortedSet<String> folderSet = PROJECT.equals(type) ? Role.normalizeFolders(folders) : Collections.emptySortedSet();
-            Role role = folderSet.isEmpty()
-                ? new Role(name, Pattern.compile(pattern), permissions, "", templateName)
-                : Role.forFolders(name, folderSet, permissions, "", templateName);
+            SortedSet<String> agentSet = SLAVE.equals(type) ? Role.normalizeAgents(agents) : Collections.emptySortedSet();
+            Role role;
+            if (!folderSet.isEmpty()) {
+              role = Role.forFolders(name, folderSet, permissions, "", templateName);
+            } else if (!agentSet.isEmpty()) {
+              role = Role.forAgents(name, agentSet, permissions, "");
+            } else {
+              role = new Role(name, Pattern.compile(pattern), permissions, "", templateName);
+            }
             map.addRole(role);
             for (PermissionEntry pe : sids) {
               map.assignRole(role, pe);
@@ -1847,7 +1953,7 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
             Object raw = r.getValue().get("folders");
             Collection<String> rawFolders = raw instanceof JSONArray
                 ? ((JSONArray) raw).stream().map(String::valueOf).collect(Collectors.toList())
-                : Arrays.asList(String.valueOf(raw).split(FOLDER_SEPARATOR));
+                : Arrays.asList(String.valueOf(raw).split(NAME_SEPARATOR));
             folders = Role.normalizeFolders(rawFolders);
             if (folders.isEmpty()) {
               // Falling back to the pattern here would grant the role on every item.
@@ -1855,6 +1961,21 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
             }
           }
           r.getValue().remove("folders");
+        }
+        SortedSet<String> agents = Collections.emptySortedSet();
+        if (r.getValue().has("agents")) {
+          if (roleType == RoleType.Slave) {
+            Object raw = r.getValue().get("agents");
+            Collection<String> rawAgents = raw instanceof JSONArray
+                ? ((JSONArray) raw).stream().map(String::valueOf).collect(Collectors.toList())
+                : Arrays.asList(String.valueOf(raw).split(NAME_SEPARATOR));
+            agents = Role.normalizeAgents(rawAgents);
+            if (agents.isEmpty()) {
+              // Falling back to the pattern here would grant the role on every agent.
+              throw new Failure("Role '" + r.getKey() + "': agents must contain at least one agent");
+            }
+          }
+          r.getValue().remove("agents");
         }
         Set<Permission> permissions = new HashSet<>();
         for (Map.Entry<String, Boolean> e : (Set<Map.Entry<String, Boolean>>) r.getValue().entrySet()) {
@@ -1864,9 +1985,14 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
           }
         }
         String roleName = r.getKey();
-        Role role = folders.isEmpty()
-            ? new Role(roleName, Pattern.compile(pattern), permissions, "", templateName)
-            : Role.forFolders(roleName, folders, permissions, "", templateName);
+        Role role;
+        if (!folders.isEmpty()) {
+          role = Role.forFolders(roleName, folders, permissions, "", templateName);
+        } else if (!agents.isEmpty()) {
+          role = Role.forAgents(roleName, agents, permissions, "");
+        } else {
+          role = new Role(roleName, Pattern.compile(pattern), permissions, "", templateName);
+        }
         targetStrategy.addRole(roleType, role);
 
         Set<PermissionEntry> sids = roleMap.getSidEntriesForRole(roleName);
