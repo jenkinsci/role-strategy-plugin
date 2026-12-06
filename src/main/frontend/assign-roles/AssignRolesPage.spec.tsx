@@ -687,6 +687,60 @@ describe("AssignRolesPage", () => {
       );
     }, 20000);
 
+    it("counts entries the realm could not decide on as unchecked, and asks only about them again on retry", async () => {
+      const user = userEvent.setup();
+      const client = createClient();
+      let realmUp = false;
+      vi.mocked(client.getSidsInfo).mockImplementation(async (items) =>
+        items.map((item) => ({
+          sid: item.sid,
+          type: item.type,
+          // The realm throws for flaky until it recovers; the server answers
+          // unknown rather than failing the request.
+          resolution:
+            item.sid === "flaky" && !realmUp
+              ? ("unknown" as const)
+              : item.sid === "alice"
+                ? ("found" as const)
+                : ("not-found" as const),
+        })),
+      );
+      renderPage(withEntries(["alice", "flaky", "ghost"]), client);
+      await selectNotFound(user);
+
+      expect(
+        await screen.findByText(
+          /1 entry could not be checked against the security realm/,
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("ghost", { selector: "[data-sid]" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("flaky", { selector: "[data-sid]" }),
+      ).toBeNull();
+
+      // Editing assignments does not ask about it again by itself.
+      const calls = vi.mocked(client.getSidsInfo).mock.calls.length;
+      await user.click(within(cardOf("ghost")).getByLabelText("Remove user"));
+      await waitFor(() =>
+        expect(
+          screen.queryByText("ghost", { selector: "[data-sid]" }),
+        ).toBeNull(),
+      );
+      expect(vi.mocked(client.getSidsInfo).mock.calls.length).toBe(calls);
+
+      realmUp = true;
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      expect(
+        await screen.findByText("flaky", { selector: "[data-sid]" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/could not be checked/)).toBeNull();
+      expect(vi.mocked(client.getSidsInfo).mock.lastCall?.[0]).toEqual([
+        { sid: "flaky", type: "USER" },
+      ]);
+    });
+
     it("warns that results may be incomplete when a batch fails, and retries", async () => {
       const user = userEvent.setup();
       const client = createClient();

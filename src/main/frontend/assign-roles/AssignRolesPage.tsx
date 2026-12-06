@@ -115,14 +115,18 @@ export function AssignRolesPage({
   }));
   const [sidInfo, setSidInfo] = useState<Record<string, SidInfo>>({});
   // Progress of checking every entry against the realm for the not-found
-  // filter; `attempt` changes to retry after a failed batch.
-  const [realmScan, setRealmScan] = useState({
-    checking: false,
-    failed: false,
-    checked: 0,
-    total: 0,
-  });
+  // filter. Retry bumps scanAttempt, which also asks again about entries the
+  // realm answered unknown for.
+  // `items` is what the scan covered, so a status is never shown for the
+  // entries of another tab or from before an edit.
+  const [realmScan, setRealmScan] = useState<{
+    status: "idle" | "checking" | "done";
+    items: readonly unknown[] | null;
+    checked: number;
+    total: number;
+  }>({ status: "idle", items: null, checked: 0, total: 0 });
   const [scanAttempt, setScanAttempt] = useState(0);
+  const retriedAttempt = useRef(0);
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<ReadonlySet<string>>(new Set());
   const [mode, setMode] = useState<"closed" | "add" | { edit: string }>(
@@ -346,21 +350,40 @@ export function AssignRolesPage({
   // sids so a single request stays within the server's limit. Entries already
   // checked, by an earlier scan or by the page lookups, are not asked again,
   // so editing assignments while the filter is on only checks new entries.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scanAttempt changes to retry after a failed batch
+  // An entry the realm answered unknown for (it could not decide, e.g. while
+  // LDAP is unreachable) is only asked about again on Retry: some realms
+  // always answer unknown, e.g. for groups, and asking again after every edit
+  // would repeat those lookups for nothing.
   useEffect(() => {
-    if (!notFoundFilterActive) return;
-    const pending = realmLookupItems.filter(
-      (item) => !sidInfoRef.current[infoKey(item.type, item.sid)],
-    );
+    if (!notFoundFilterActive) {
+      setRealmScan({ status: "idle", items: null, checked: 0, total: 0 });
+      return;
+    }
+    const retry = retriedAttempt.current !== scanAttempt;
+    retriedAttempt.current = scanAttempt;
+    const pending = realmLookupItems.filter((item) => {
+      const info = sidInfoRef.current[infoKey(item.type, item.sid)];
+      return !info || (retry && info.resolution === "unknown");
+    });
     const total = realmLookupItems.length;
     if (pending.length === 0) {
-      setRealmScan({ checking: false, failed: false, checked: total, total });
+      setRealmScan({
+        status: "done",
+        items: realmLookupItems,
+        checked: total,
+        total,
+      });
       return;
     }
     let active = true;
     const controller = new AbortController();
     let checked = total - pending.length;
-    setRealmScan({ checking: true, failed: false, checked, total });
+    setRealmScan({
+      status: "checking",
+      items: realmLookupItems,
+      checked,
+      total,
+    });
     (async () => {
       try {
         for (let start = 0; start < pending.length; start += SIDS_BATCH_SIZE) {
@@ -369,13 +392,28 @@ export function AssignRolesPage({
           if (!active) return;
           mergeSidInfo(infos);
           checked += batch.length;
-          setRealmScan({ checking: true, failed: false, checked, total });
+          setRealmScan({
+            status: "checking",
+            items: realmLookupItems,
+            checked,
+            total,
+          });
         }
-        setRealmScan({ checking: false, failed: false, checked, total });
+        setRealmScan({
+          status: "done",
+          items: realmLookupItems,
+          checked,
+          total,
+        });
       } catch (err) {
         if (!active || controller.signal.aborted) return;
         console.error("Failed to resolve sids", err);
-        setRealmScan({ checking: false, failed: true, checked, total });
+        setRealmScan({
+          status: "done",
+          items: realmLookupItems,
+          checked,
+          total,
+        });
       }
     })();
     return () => {
@@ -389,6 +427,23 @@ export function AssignRolesPage({
     mergeSidInfo,
     scanAttempt,
   ]);
+
+  // Entries the realm has not answered found or not-found for: never checked
+  // because a batch failed, or answered unknown. They cannot be listed as not
+  // found, so the list may be incomplete while any remain.
+  const uncheckedCount = useMemo(
+    () =>
+      realmLookupItems.filter((item) => {
+        const resolution = sidInfo[infoKey(item.type, item.sid)]?.resolution;
+        return resolution === undefined || resolution === "unknown";
+      }).length,
+    [realmLookupItems, sidInfo],
+  );
+  const currentScan =
+    notFoundFilterActive && realmScan.items === realmLookupItems
+      ? realmScan.status
+      : "idle";
+  const realmChecking = currentScan === "checking";
 
   const updateEntries = (
     key: RoleTypeKey,
@@ -607,11 +662,12 @@ export function AssignRolesPage({
             onFilterReset={clearFilters}
           />
         </div>
-        {notFoundFilterActive && realmScan.failed && (
+        {currentScan === "done" && uncheckedCount > 0 && (
           <div className="jenkins-alert jenkins-alert-warning rsp-alert jenkins-!-margin-bottom-3">
             <span>
-              Some entries could not be checked against the security realm, so
-              this list may be incomplete.
+              {uncheckedCount === 1 ? "1 entry" : `${uncheckedCount} entries`}{" "}
+              could not be checked against the security realm, so this list may
+              be incomplete.
             </span>
             <button
               type="button"
@@ -622,7 +678,7 @@ export function AssignRolesPage({
             </button>
           </div>
         )}
-        {notFoundFilterActive && realmScan.checking && filtered.length > 0 && (
+        {realmChecking && filtered.length > 0 && (
           <div
             className="jenkins-form-description jenkins-!-margin-bottom-2"
             role="status"
@@ -634,7 +690,7 @@ export function AssignRolesPage({
         {filtered.length === 0 ? (
           <div className="jenkins-notice">
             <div role="status">
-              {notFoundFilterActive && realmScan.checking
+              {realmChecking
                 ? `Checking the security realm… ${realmScan.checked} of ${realmScan.total} entries checked`
                 : "No matching users or groups"}
             </div>
