@@ -219,7 +219,12 @@ public class RoleMap {
     if (index == null) {
       rolesToWalk = getRoles();
     } else if (index.grants(type, sidName, principal, implying, strategy)) {
-      return true;
+      if (index.version() == grantVersion.get()) {
+        return true;
+      }
+      // Roles or sids changed during the check, so the assignment found may be gone while the role's permissions are
+      // read as they are now: decide from the current roles instead.
+      rolesToWalk = getRoles();
     } else if (Settings.TREAT_USER_AUTHORITIES_AS_ROLES && principal) {
       // Any role can match by name through the user's authorities, which the index does not cover.
       rolesToWalk = getRoles();
