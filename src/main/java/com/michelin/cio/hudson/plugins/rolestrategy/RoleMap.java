@@ -45,6 +45,7 @@ import hudson.security.SecurityRealm;
 import hudson.security.SidACL;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -54,9 +55,11 @@ import java.util.SortedMap;
 import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
@@ -92,7 +95,7 @@ public class RoleMap {
   /**
    * Map associating each {@link Role} with the concerned {@link User}s/groups.
    */
-  private final SortedMap<Role, Set<PermissionEntry>> grantedRoles;
+  private final ConcurrentNavigableMap<Role, Set<PermissionEntry>> grantedRoles;
 
   private static final Logger LOGGER = Logger.getLogger(RoleMap.class.getName());
 
@@ -112,6 +115,19 @@ public class RoleMap {
    */
   private final Cache<String, RoleMap> matchingRoleMapCache = Caffeine.newBuilder().maximumSize(2048).expireAfterWrite(1, TimeUnit.HOURS)
       .build();
+
+  /**
+   * Counts additions and removals of roles, so {@link #matchIndex} is rebuilt after the set of roles changes. Changes
+   * to assigned sids do not affect which roles match an item and do not count.
+   */
+  private final AtomicLong roleSetVersion = new AtomicLong();
+
+  /**
+   * Folder-scoped roles indexed by folder, so a {@link #matchingRoleMapCache} miss looks up the item's parent folders
+   * instead of testing every folder role. {@code null} until first needed.
+   */
+  @CheckForNull
+  private volatile MatchIndex matchIndex;
 
   RoleMap() {
     this.grantedRoles = new ConcurrentSkipListMap<>();
@@ -298,6 +314,7 @@ public class RoleMap {
   public void addRole(Role role) {
     if (this.getRole(role.getName()) == null) {
       this.grantedRoles.put(role, new CopyOnWriteArraySet<>());
+      roleSetVersion.incrementAndGet();
       matchingRoleMapCache.invalidateAll();
     }
   }
@@ -311,6 +328,7 @@ public class RoleMap {
    */
   public void addRole(Role role, Set<PermissionEntry> sids) {
     this.grantedRoles.put(role, new CopyOnWriteArraySet<>(sids));
+    roleSetVersion.incrementAndGet();
     matchingRoleMapCache.invalidateAll();
   }
 
@@ -490,6 +508,7 @@ public class RoleMap {
    */
   public void removeRole(Role role) {
     this.grantedRoles.remove(role);
+    roleSetVersion.incrementAndGet();
     matchingRoleMapCache.invalidateAll();
   }
 
@@ -677,16 +696,96 @@ public class RoleMap {
   }
 
   private RoleMap createMatchingRoleMap(String itemNamePrefix) {
+    return createMatchingRoleMap(itemNamePrefix, matchIndex());
+  }
+
+  /** Matches the roles in {@code index}, which can be older than the current roles if they changed meanwhile. */
+  RoleMap createMatchingRoleMap(String itemNamePrefix, MatchIndex index) {
     SortedMap<Role, Set<PermissionEntry>> roleMap = new TreeMap<>();
-    new RoleWalker() {
-      @Override
-      public void perform(Role current) {
-        if (current.matches(itemNamePrefix)) {
-          roleMap.put(current, grantedRoles.get(current));
+    for (Role role : index.patternRoles()) {
+      if (role.matches(itemNamePrefix)) {
+        putGranted(roleMap, role);
+      }
+    }
+    if (!index.folderRoles().isEmpty()) {
+      // A folder covers the item when it equals the item's full name or a prefix of it ending just before a '/'.
+      int longest = index.longestFolder();
+      for (int slash = itemNamePrefix.indexOf('/'); slash != -1 && slash <= longest;
+          slash = itemNamePrefix.indexOf('/', slash + 1)) {
+        putGranted(roleMap, index.folderRoles().get(itemNamePrefix.substring(0, slash)));
+      }
+      if (itemNamePrefix.length() <= longest) {
+        putGranted(roleMap, index.folderRoles().get(itemNamePrefix));
+      }
+    }
+    return new RoleMap(roleMap);
+  }
+
+  private void putGranted(SortedMap<Role, Set<PermissionEntry>> roleMap, @CheckForNull List<Role> roles) {
+    if (roles != null) {
+      for (Role role : roles) {
+        putGranted(roleMap, role);
+      }
+    }
+  }
+
+  /** Adds the role with its sids, unless it was removed or replaced since the index was built. */
+  private void putGranted(SortedMap<Role, Set<PermissionEntry>> roleMap, Role role) {
+    // Roles compare by name only, so a lookup by role can return the sids of a same-name role that replaced this one
+    // with a different scope or permissions. A single entry snapshot keeps the role and its sids together.
+    Map.Entry<Role, Set<PermissionEntry>> entry = grantedRoles.ceilingEntry(role);
+    if (entry != null && entry.getKey() == role) {
+      roleMap.put(role, entry.getValue());
+    }
+  }
+
+  MatchIndex matchIndex() {
+    long version = roleSetVersion.get();
+    MatchIndex index = matchIndex;
+    if (index == null || index.version() != version) {
+      Map<String, List<Role>> folderRoles = new HashMap<>();
+      List<Role> patternRoles = new ArrayList<>();
+      int longest = 0;
+      for (Role role : grantedRoles.keySet()) {
+        SortedSet<String> folders = role.getFolders();
+        if (folders != null) {
+          for (String folder : folders) {
+            // A folder inside another folder of the same role adds no items, only another lookup that finds the role.
+            if (!hasAncestorIn(folder, folders)) {
+              folderRoles.computeIfAbsent(folder, f -> new ArrayList<>()).add(role);
+              longest = Math.max(longest, folder.length());
+            }
+          }
+        } else {
+          patternRoles.add(role);
         }
       }
-    };
-    return new RoleMap(roleMap);
+      index = new MatchIndex(version, Map.copyOf(folderRoles), List.copyOf(patternRoles), longest);
+      matchIndex = index;
+    }
+    return index;
+  }
+
+  private static boolean hasAncestorIn(String folder, Set<String> folders) {
+    for (int slash = folder.indexOf('/'); slash != -1; slash = folder.indexOf('/', slash + 1)) {
+      if (folders.contains(folder.substring(0, slash))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The roles of this map split for matching: folder-scoped roles by each of their folders not inside another of them,
+   * and every other role.
+   *
+   * @param version       {@link #roleSetVersion} when this index was built
+   * @param folderRoles   folder-scoped roles by folder full name
+   * @param patternRoles  roles that match by regular expression
+   * @param longestFolder length of the longest folder, so longer prefixes of an item name are not looked up
+   */
+  record MatchIndex(long version, Map<String, List<Role>> folderRoles, List<Role> patternRoles,
+      int longestFolder) {
   }
 
   /**
