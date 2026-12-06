@@ -127,6 +127,28 @@ class RoleMapItemAclTest {
     assertBuild(true, acl, items, inScope, alice);
   }
 
+  /** A role narrowed through {@link RoleMap#addRole(Role, Set)} under the same name grants only in its new scope. */
+  @Test
+  void sameNameReplacementGrantsOnlyInItsScope() throws Exception {
+    j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
+    Role wide = new Role("team", Pattern.compile("team1/.*|team2/.*"), Set.of(Item.BUILD), null, null);
+    RoleMap items = new RoleMap(new TreeMap<>(Map.of(wide, Set.of(new PermissionEntry(AuthorizationType.USER, "alice")))));
+    RoleBasedAuthorizationStrategy strategy = new RoleBasedAuthorizationStrategy(
+        Map.of(RoleBasedAuthorizationStrategy.PROJECT, items));
+    j.jenkins.setAuthorizationStrategy(strategy);
+    FreeStyleProject team1 = j.createFolder("team1").createProject(FreeStyleProject.class, "job");
+    FreeStyleProject team2 = j.createFolder("team2").createProject(FreeStyleProject.class, "job");
+    Authentication alice = User.getById("alice", true).impersonate2();
+    Authentication bob = User.getById("bob", true).impersonate2();
+    assertBuild(true, strategy.getACL(team2), items, team2, alice);
+
+    items.addRole(new Role("team", Pattern.compile("team1/.*"), Set.of(Item.BUILD), null, null),
+        Set.of(new PermissionEntry(AuthorizationType.USER, "bob")));
+    assertBuild(true, strategy.getACL(team1), items, team1, bob);
+    assertBuild(false, strategy.getACL(team2), items, team2, bob);
+    assertBuild(false, strategy.getACL(team2), items, team2, alice);
+  }
+
   /**
    * A role removed while a check walks the roles is skipped, not paired with the sids of a same-name role that
    * replaced it. The "@Replace" macro role makes the replacement from inside the walk.
