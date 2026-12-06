@@ -911,59 +911,75 @@ public class RoleMap {
 
     @Override
     public boolean add(PermissionEntry entry) {
-      return changed(sids.add(entry));
+      synchronized (roleLock) {
+        return changed(sids.add(entry));
+      }
     }
 
     @Override
     public boolean remove(Object o) {
-      return changed(sids.remove(o));
+      synchronized (roleLock) {
+        return changed(sids.remove(o));
+      }
     }
 
-    // Bulk changes invalidate even when nothing changed or they failed part way: comparing before and after could miss
-    // a removal that a concurrent addition cancelled out.
+    // Changes take roleLock first, like the methods of RoleMap that change sids, so the two cannot deadlock on the lock
+    // of a copy-on-write set, for example through a removeIf predicate that assigns a role. Bulk changes invalidate even
+    // when nothing changed or they failed part way: comparing before and after could miss a removal that a concurrent
+    // addition cancelled out.
 
     @Override
     public boolean addAll(Collection<? extends PermissionEntry> c) {
-      try {
-        return sids.addAll(c);
-      } finally {
-        invalidateCaches();
+      synchronized (roleLock) {
+        try {
+          return sids.addAll(c);
+        } finally {
+          invalidateCaches();
+        }
       }
     }
 
     @Override
     public boolean removeAll(Collection<?> c) {
-      try {
-        return sids.removeAll(c);
-      } finally {
-        invalidateCaches();
+      synchronized (roleLock) {
+        try {
+          return sids.removeAll(c);
+        } finally {
+          invalidateCaches();
+        }
       }
     }
 
     @Override
     public boolean retainAll(Collection<?> c) {
-      try {
-        return sids.retainAll(c);
-      } finally {
-        invalidateCaches();
+      synchronized (roleLock) {
+        try {
+          return sids.retainAll(c);
+        } finally {
+          invalidateCaches();
+        }
       }
     }
 
     @Override
     public boolean removeIf(Predicate<? super PermissionEntry> filter) {
-      try {
-        return sids.removeIf(filter);
-      } finally {
-        invalidateCaches();
+      synchronized (roleLock) {
+        try {
+          return sids.removeIf(filter);
+        } finally {
+          invalidateCaches();
+        }
       }
     }
 
     @Override
     public void clear() {
-      try {
-        sids.clear();
-      } finally {
-        invalidateCaches();
+      synchronized (roleLock) {
+        try {
+          sids.clear();
+        } finally {
+          invalidateCaches();
+        }
       }
     }
 
@@ -983,8 +999,10 @@ public class RoleMap {
 
         @Override
         public void remove() {
-          iterator.remove();
-          invalidateCaches();
+          synchronized (roleLock) {
+            iterator.remove();
+            invalidateCaches();
+          }
         }
       };
     }

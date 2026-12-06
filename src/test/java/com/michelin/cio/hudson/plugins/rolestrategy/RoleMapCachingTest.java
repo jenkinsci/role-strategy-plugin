@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 import jenkins.model.Jenkins;
@@ -248,6 +249,39 @@ class RoleMapCachingTest {
       done.set(true);
       replacing.join();
     }
+  }
+
+  /**
+   * A change made directly to a sid set and one made through {@link RoleMap#assignRole} take their locks in the same
+   * order. The {@code removeIf} predicate here assigns another role while another thread is assigning to the set.
+   */
+  @Test
+  void directAndRoleMapChangesDoNotDeadlock(JenkinsRule j) throws Exception {
+    PermissionEntry bob = new PermissionEntry(AuthorizationType.USER, "bob");
+    Role role = new Role("builders", Pattern.compile(".*"), Set.of(Item.BUILD), null, null);
+    Role other = new Role("other", Pattern.compile(".*"), Set.of(Item.BUILD), null, null);
+    RoleMap map = new RoleMap();
+    map.addRole(role, Set.of(ALICE));
+    map.addRole(other, Set.of());
+    Thread[] assigning = new Thread[1];
+    Thread removing = new Thread(() -> map.getGrantedRolesEntries().get(role).removeIf(sid -> {
+      assigning[0] = new Thread(() -> map.assignRole(role, bob));
+      assigning[0].setDaemon(true);
+      assigning[0].start();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (assigning[0].getState() != Thread.State.BLOCKED && assigning[0].isAlive() && System.nanoTime() < deadline) {
+        Thread.onSpinWait();
+      }
+      map.assignRole(other, new PermissionEntry(AuthorizationType.USER, "carol"));
+      return false;
+    }));
+    removing.setDaemon(true);
+    removing.start();
+    removing.join(TimeUnit.SECONDS.toMillis(10));
+    assertFalse(removing.isAlive(), "removeIf finished");
+    assigning[0].join(TimeUnit.SECONDS.toMillis(10));
+    assertFalse(assigning[0].isAlive(), "assignRole finished");
+    assertTrue(map.getGrantedRolesEntries().get(role).contains(bob));
   }
 
   /** Checks iterate the sid sets while they can change, which must not throw. */
