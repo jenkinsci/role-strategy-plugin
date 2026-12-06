@@ -590,7 +590,10 @@ public class RoleMap {
     WeakReference<ItemAcl> kept = scope.acl;
     ItemAcl cached = kept == null ? null : kept.get();
     if (cached == null || cached.item() != item || cached.roleType() != roleType || cached.root() != root) {
-      cached = new ItemAcl(roleType, item, root, new ScopedAcl(roleType, item, scope).newInheritingACL(root));
+      ScopedAcl scoped = new ScopedAcl(roleType, item, scope);
+      cached = new ItemAcl(roleType, item, root, scoped.newInheritingACL(root));
+      // The returned ACL holds the record, so the record stays reachable while anyone uses the ACL.
+      scoped.owner = cached;
       scope.acl = new WeakReference<>(cached);
     }
     return cached.acl();
@@ -1453,6 +1456,10 @@ public class RoleMap {
   /** {@link AclImpl} for one item of a map holding the roles of every item, see {@link #getItemAcl}. */
   private final class ScopedAcl extends AclImpl {
     private final ItemScope scope;
+    /** The {@link ItemAcl} this ACL is kept in, see {@link #getItemAcl}. */
+    @CheckForNull
+    @SuppressFBWarnings(value = "URF_UNREAD_FIELD", justification = "Only keeps the ItemAcl reachable")
+    private ItemAcl owner;
 
     ScopedAcl(RoleType roleType, AccessControlled item, ItemScope scope) {
       super(roleType, item);

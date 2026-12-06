@@ -344,7 +344,10 @@ class RoleMapCachingTest {
     return map.newMatchingRoleMap("team/job").getGrantedRolesEntries().get(role);
   }
 
-  /** The kept item ACL holds the item, so it must not keep a deleted item in memory. */
+  /**
+   * The kept item ACL holds the item, so it must not keep a deleted item in memory, but it is not lost while it is in
+   * use.
+   */
   @Test
   void itemAclDoesNotKeepADeletedItem(JenkinsRule j) throws Exception {
     j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
@@ -354,6 +357,13 @@ class RoleMapCachingTest {
     j.jenkins.setAuthorizationStrategy(strategy);
     FreeStyleProject job = j.createFreeStyleProject("job");
     assertTrue(strategy.getACL(job).hasPermission2(User.getById("alice", true).impersonate2(), Item.BUILD));
+
+    // While the ACL is in use, collecting garbage does not lose it.
+    ACL acl = strategy.getACL(job);
+    WeakReference<Object> garbage = new WeakReference<>(new Object());
+    MemoryAssert.assertGC(garbage, false);
+    assertSame(acl, strategy.getACL(job));
+    acl = null;
 
     WeakReference<FreeStyleProject> deleted = new WeakReference<>(job);
     job.delete();
