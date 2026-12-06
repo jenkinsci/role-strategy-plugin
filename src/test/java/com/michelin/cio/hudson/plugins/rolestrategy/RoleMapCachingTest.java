@@ -170,6 +170,34 @@ class RoleMapCachingTest {
     assertEquals(1, grantedOnTeamJob(map, role).size());
   }
 
+  /** A role added under the name of an existing one replaces it, with its sids, so the new definition applies. */
+  @Test
+  void addingASameNameRoleReplacesIt(JenkinsRule j) {
+    PermissionEntry bob = new PermissionEntry(AuthorizationType.USER, "bob");
+    Role admins = new Role("team", Pattern.compile("team/.*"), Set.of(Jenkins.ADMINISTER), null, null);
+    RoleMap map = new RoleMap(new TreeMap<>(Map.of(admins, Set.of(ALICE))));
+    assertTrue(map.hasPermission(ALICE, Jenkins.ADMINISTER, RoleType.Project, null));
+
+    Role readers = new Role("team", Pattern.compile("team/.*"), Set.of(Item.READ), null, null);
+    map.addRole(readers, Set.of(bob));
+    assertSame(readers, map.getRole("team"));
+    assertFalse(map.hasPermission(bob, Jenkins.ADMINISTER, RoleType.Project, null));
+    assertTrue(map.hasPermission(bob, Item.READ, RoleType.Project, null));
+    assertFalse(map.hasPermission(ALICE, Item.READ, RoleType.Project, null));
+    assertEquals(Set.of(bob), grantedOnTeamJob(map, readers));
+
+    // An equal definition in another instance works the same.
+    Role readersAgain = new Role("team", Pattern.compile("team/.*"), Set.of(Item.READ), null, null);
+    map.addRole(readersAgain, Set.of(bob));
+    assertTrue(map.hasPermission(bob, Item.READ, RoleType.Project, null));
+    assertEquals(Set.of(bob), grantedOnTeamJob(map, readersAgain));
+
+    // Adding without sids keeps an existing role.
+    map.addRole(new Role("team", Pattern.compile(".*"), Set.of(Jenkins.ADMINISTER), null, null));
+    assertSame(readersAgain, map.getRole("team"));
+    assertFalse(map.hasPermission(bob, Jenkins.ADMINISTER, RoleType.Project, null));
+  }
+
   private static Set<PermissionEntry> grantedOnTeamJob(RoleMap map, Role role) {
     return map.newMatchingRoleMap("team/job").getGrantedRolesEntries().get(role);
   }

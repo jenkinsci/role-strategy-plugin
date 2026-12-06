@@ -120,6 +120,13 @@ public class RoleMap {
   private final transient Object cacheLock = new Object();
 
   /**
+   * Held while adding or removing roles. Roles compare by name only, and a map keeps the key it already has when a
+   * same-name key is put, so a role is replaced by removing the old one first. The lock keeps a concurrent addition from
+   * landing in between, which would leave a key whose {@link SidSet} belongs to another role.
+   */
+  private final transient Object roleLock = new Object();
+
+  /**
    * {@link RoleMap}s are created again and again using {@link RoleMap#newMatchingRoleMap(String)} for different
    * permissions for the same {@code itemNamePrefix}, so cache them and avoid matching every role again.
    *
@@ -337,24 +344,29 @@ public class RoleMap {
    * @param role The {@link Role} to add
    */
   public void addRole(Role role) {
-    if (this.getRole(role.getName()) == null) {
-      this.grantedRoles.put(role, new SidSet(role, new CopyOnWriteArraySet<>()));
-      roleSetVersion.incrementAndGet();
-      invalidateCaches();
+    synchronized (roleLock) {
+      if (grantedRoles.putIfAbsent(role, new SidSet(role, new CopyOnWriteArraySet<>())) == null) {
+        roleSetVersion.incrementAndGet();
+        invalidateCaches();
+      }
     }
   }
 
   /**
    * Add the given role to this {@link RoleMap} and assign the sids to it.
-   * If a role
+   * If a role with the same name exists, it is replaced, with its sids, by the given one.
    *
    * @param role The {@link Role} to add
    * @param sids The sids associated with the {@link Role}
    */
   public void addRole(Role role, Set<PermissionEntry> sids) {
-    this.grantedRoles.put(role, new SidSet(role, new CopyOnWriteArraySet<>(sids)));
-    roleSetVersion.incrementAndGet();
-    invalidateCaches();
+    SidSet assigned = new SidSet(role, new CopyOnWriteArraySet<>(sids));
+    synchronized (roleLock) {
+      grantedRoles.remove(role);
+      grantedRoles.put(role, assigned);
+      roleSetVersion.incrementAndGet();
+      invalidateCaches();
+    }
   }
 
   /**
@@ -525,9 +537,11 @@ public class RoleMap {
    * @param role The {@link Role} which shall be removed
    */
   public void removeRole(Role role) {
-    this.grantedRoles.remove(role);
-    roleSetVersion.incrementAndGet();
-    invalidateCaches();
+    synchronized (roleLock) {
+      grantedRoles.remove(role);
+      roleSetVersion.incrementAndGet();
+      invalidateCaches();
+    }
   }
 
   /**
@@ -861,7 +875,8 @@ public class RoleMap {
 
   /**
    * A role's assigned sids. Changes, including those made through {@link #getGrantedRolesEntries()}, invalidate what
-   * this map derived from the sids, even when the change fails part way.
+   * this map derived from the sids, even when the change fails part way. {@link #role} is always the key the set is
+   * stored under, see {@link #roleLock}.
    */
   private final class SidSet extends AbstractSet<PermissionEntry> {
     private final Role role;
@@ -897,55 +912,51 @@ public class RoleMap {
       return changed(sids.remove(o));
     }
 
-    // Bulk changes either only add or only remove, so a change in size shows whether any happened.
+    // Bulk changes invalidate even when nothing changed or they failed part way: comparing before and after could miss
+    // a removal that a concurrent addition cancelled out.
 
     @Override
     public boolean addAll(Collection<? extends PermissionEntry> c) {
-      int size = sids.size();
       try {
         return sids.addAll(c);
       } finally {
-        changedFrom(size);
+        invalidateCaches();
       }
     }
 
     @Override
     public boolean removeAll(Collection<?> c) {
-      int size = sids.size();
       try {
         return sids.removeAll(c);
       } finally {
-        changedFrom(size);
+        invalidateCaches();
       }
     }
 
     @Override
     public boolean retainAll(Collection<?> c) {
-      int size = sids.size();
       try {
         return sids.retainAll(c);
       } finally {
-        changedFrom(size);
+        invalidateCaches();
       }
     }
 
     @Override
     public boolean removeIf(Predicate<? super PermissionEntry> filter) {
-      int size = sids.size();
       try {
         return sids.removeIf(filter);
       } finally {
-        changedFrom(size);
+        invalidateCaches();
       }
     }
 
     @Override
     public void clear() {
-      int size = sids.size();
       try {
         sids.clear();
       } finally {
-        changedFrom(size);
+        invalidateCaches();
       }
     }
 
@@ -976,12 +987,6 @@ public class RoleMap {
         invalidateCaches();
       }
       return changed;
-    }
-
-    private void changedFrom(int size) {
-      if (sids.size() != size) {
-        invalidateCaches();
-      }
     }
   }
 
