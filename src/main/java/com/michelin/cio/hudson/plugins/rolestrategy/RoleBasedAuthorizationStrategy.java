@@ -66,6 +66,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -75,6 +76,7 @@ import java.util.Set;
 import java.util.SortedMap;
 import java.util.SortedSet;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
@@ -416,10 +418,13 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
    * This method is intended to be used for XML serialization purposes (take a look at the {@link ConverterImpl}) and, as
    * such, must remain private since it exposes all the security config.
    * </p>
+   * <p>
+   * Iterates in {@link RoleType} declaration order, so config.xml is written the same way on every save.
+   * </p>
    */
   @NonNull
   private Map<RoleType, RoleMap> getRoleMaps() {
-    Map<RoleType, RoleMap> roleMaps = new HashMap<>();
+    Map<RoleType, RoleMap> roleMaps = new EnumMap<>(RoleType.class);
     roleMaps.put(RoleType.Global, globalRoles);
     roleMaps.put(RoleType.Slave, agentRoles);
     roleMaps.put(RoleType.Project, itemRoles);
@@ -1550,6 +1555,20 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
       return type == RoleBasedAuthorizationStrategy.class;
     }
 
+    /**
+     * Writes permissions sorted by id, as the live set is unordered and config.xml diffs (e.g. Job Config History)
+     * should show only changes.
+     */
+    private static void writePermissions(HierarchicalStreamWriter writer, Set<Permission> permissions) {
+      writer.startNode("permissions");
+      permissions.stream().map(Permission::getId).sorted().forEach(id -> {
+        writer.startNode("permission");
+        writer.setValue(id);
+        writer.endNode();
+      });
+      writer.endNode();
+    }
+
     @Override
     public void marshal(Object source, HierarchicalStreamWriter writer, MarshallingContext context) {
       RoleBasedAuthorizationStrategy strategy = (RoleBasedAuthorizationStrategy) source;
@@ -1558,13 +1577,7 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
       for (PermissionTemplate permissionTemplate : strategy.permissionTemplates.values()) {
         writer.startNode("template");
         writer.addAttribute("name", permissionTemplate.getName());
-        writer.startNode("permissions");
-        for (Permission permission : permissionTemplate.getPermissions()) {
-          writer.startNode("permission");
-          writer.setValue(permission.getId());
-          writer.endNode();
-        }
-        writer.endNode(); // end permissions
+        writePermissions(writer, permissionTemplate.getPermissions());
         writer.endNode(); // end template
       }
       writer.endNode(); // end permissionTemplates
@@ -1586,16 +1599,11 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
               writer.addAttribute("templateName", role.getTemplateName());
             }
 
-            writer.startNode("permissions");
-            for (Permission permission : role.getPermissions()) {
-              writer.startNode("permission");
-              writer.setValue(permission.getId());
-              writer.endNode();
-            }
-            writer.endNode();
+            writePermissions(writer, role.getPermissions());
 
             writer.startNode("assignedSIDs");
-            for (PermissionEntry entry : grantedRole.getValue()) {
+            // Sorted, as the live set is unordered and config.xml diffs (e.g. Job Config History) should show only changes
+            for (PermissionEntry entry : new TreeSet<>(grantedRole.getValue())) {
               writer.startNode("sid");
               writer.addAttribute("type", entry.getType().toString());
               writer.setValue(entry.getSid());
