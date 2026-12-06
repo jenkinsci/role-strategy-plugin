@@ -227,8 +227,7 @@ public class RoleMap {
    * See {@link #hasPermission(PermissionEntry, Permission, RoleType, AccessControlled)}.
    *
    * @param index the {@link #sidIndex}, or {@code null} to compare sids role by role
-   * @param scope when given, only roles covering its item count; requires {@code index} and that user authorities are
-   *     not treated as roles
+   * @param scope when given, only roles covering its item count; requires {@code index}
    */
   private boolean hasPermission(AuthorizationType type, String sidName, Permission permission, RoleType roleType,
       AccessControlled controlledItem, SecurityRealm securityRealm, @CheckForNull SidIndex index,
@@ -248,8 +247,9 @@ public class RoleMap {
       // read as they are now: decide from the current roles instead, still only those covering the item.
       rolesToWalk = scope == null ? getRoles() : scope.covered(new ArrayList<>(getRoles()));
     } else if (Settings.TREAT_USER_AUTHORITIES_AS_ROLES && principal) {
-      // Any role can match by name through the user's authorities, which the index does not cover.
-      rolesToWalk = getRoles();
+      // Any role can match by name through the user's authorities, which the index does not cover. A scoped check
+      // only gets here if the setting was turned on since its caller looked, and must still keep to the item's roles.
+      rolesToWalk = scope == null ? getRoles() : scope.covered(new ArrayList<>(getRoles()));
     } else {
       // Macro roles decide through their extension, so the index leaves them out.
       rolesToWalk = scope == null ? index.macroRoles() : scope.covered(index.macroRoles());
@@ -1487,14 +1487,19 @@ public class RoleMap {
       }
       boolean covers = role.matches(name);
       int count = current.roles.length;
+      // Replaced and removed roles stay known until it is full, so then it starts over rather than keep them.
+      Known updated;
       if (count < MAX_KNOWN) {
         Role[] roles = Arrays.copyOf(current.roles, count + 1);
         boolean[] answers = Arrays.copyOf(current.covers, count + 1);
         roles[count] = role;
         answers[count] = covers;
-        // Racing updates can drop an answer, which is only worked out again.
-        known = new Known(roles, answers);
+        updated = new Known(roles, answers);
+      } else {
+        updated = new Known(new Role[] {role}, new boolean[] {covers});
       }
+      // Racing updates can drop an answer, which is only worked out again.
+      known = updated;
       return covers;
     }
 

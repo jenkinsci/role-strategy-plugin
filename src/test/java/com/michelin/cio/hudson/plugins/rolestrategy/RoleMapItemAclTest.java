@@ -30,6 +30,7 @@ import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import jenkins.model.IdStrategy;
+import org.jenkinsci.plugins.rolestrategy.Settings;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -125,6 +126,43 @@ class RoleMapItemAclTest {
 
     inScope.enable();
     assertBuild(true, acl, items, inScope, alice);
+  }
+
+  /**
+   * Treating user authorities as roles can be turned on at any time, including while a check on an item is running. The
+   * realm turns it on when the check asks for the id strategy, after the check decided not to treat authorities as
+   * roles. The roles walked for the authorities must still be the item's.
+   */
+  @Test
+  void authoritiesTurnedOnDuringACheckKeepToTheItemsRoles() throws Exception {
+    boolean treatAuthoritiesAsRoles = Settings.TREAT_USER_AUTHORITIES_AS_ROLES;
+    try {
+      Settings.TREAT_USER_AUTHORITIES_AS_ROLES = false;
+      j.jenkins.setSecurityRealm(new Realm(new IdStrategy.CaseInsensitive(), new IdStrategy.CaseInsensitive()) {
+        @Override
+        public IdStrategy getUserIdStrategy() {
+          boolean fromCheck = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).walk(frames -> frames
+              .skip(1).findFirst().filter(f -> f.getDeclaringClass() == RoleMap.class && f.getMethodName().equals("hasPermission"))
+              .isPresent());
+          if (fromCheck) {
+            Settings.TREAT_USER_AUTHORITIES_AS_ROLES = true;
+          }
+          return super.getUserIdStrategy();
+        }
+      });
+      Role team2 = new Role("team2", Pattern.compile("team2/.*"), Set.of(Item.BUILD), null, null);
+      RoleMap items = new RoleMap(new TreeMap<>(Map.of(team2, Set.of(new PermissionEntry(AuthorizationType.USER, "bob")))));
+      RoleBasedAuthorizationStrategy strategy = new RoleBasedAuthorizationStrategy(
+          Map.of(RoleBasedAuthorizationStrategy.PROJECT, items));
+      j.jenkins.setAuthorizationStrategy(strategy);
+      FreeStyleProject job = j.createFolder("team1").createProject(FreeStyleProject.class, "job");
+      Authentication bob = new UsernamePasswordAuthenticationToken("bob", "", List.of());
+
+      assertFalse(strategy.getACL(job).hasPermission2(bob, Item.BUILD));
+      assertTrue(Settings.TREAT_USER_AUTHORITIES_AS_ROLES, "the setting was turned on during the check");
+    } finally {
+      Settings.TREAT_USER_AUTHORITIES_AS_ROLES = treatAuthoritiesAsRoles;
+    }
   }
 
   /** A role narrowed through {@link RoleMap#addRole(Role, Set)} under the same name grants only in its new scope. */
@@ -326,7 +364,7 @@ class RoleMapItemAclTest {
     }
   }
 
-  private static final class Realm extends AbstractPasswordBasedSecurityRealm {
+  private static class Realm extends AbstractPasswordBasedSecurityRealm {
     private final IdStrategy users;
     private final IdStrategy groups;
 
