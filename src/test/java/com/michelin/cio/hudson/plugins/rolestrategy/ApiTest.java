@@ -899,6 +899,7 @@ class ApiTest {
         }
       }
       assertTrue(foundAdminEntry, "adminUser entry with adminRole expected in the global bootstrap");
+      assertTrue(json.getBoolean("canCheckRealm"));
     }
 
     try (ACLContext ignored = ACL.as(User.getById("developerUser", true))) {
@@ -911,6 +912,8 @@ class ApiTest {
         assertTrue(typeJson.getJSONArray("roles").isEmpty());
         assertTrue(typeJson.getJSONArray("entries").isEmpty());
       }
+      // getSidsInfo would answer unknown for every entry, so the page must not offer the not-found filter.
+      assertFalse(json.getBoolean("canCheckRealm"));
     }
   }
 }

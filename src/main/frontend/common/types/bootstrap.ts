@@ -41,4 +41,9 @@ export interface AssignRolesBootstrap {
   slaveRoles: AssignRoleTypeBootstrap;
   /** Cards rendered per page, from the MAX_ROWS system property */
   pageSize: number;
+  /**
+   * Whether realm lookups can tell found from not-found entries; the server
+   * only asks the security realm for users with Overall/SystemRead.
+   */
+  canCheckRealm: boolean;
 }
