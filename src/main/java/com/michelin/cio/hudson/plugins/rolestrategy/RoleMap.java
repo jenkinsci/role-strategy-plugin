@@ -410,7 +410,11 @@ public class RoleMap {
           macroRoles.add(role);
           continue;
         }
-        for (PermissionEntry entry : granted.getValue()) {
+        // Every key matches its set's role (see roleLock); a set that does not would pair this role with another's sids.
+        if (!(granted.getValue() instanceof SidSet sids) || sids.role != role) {
+          continue;
+        }
+        for (PermissionEntry entry : sids.sids) {
           if (caseSensitive) {
             exact.computeIfAbsent(entry, e -> new ArrayList<>()).add(role);
             continue;
