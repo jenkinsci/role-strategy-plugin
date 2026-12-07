@@ -767,6 +767,53 @@ describe("AssignRolesPage", () => {
         screen.queryByText("alice", { selector: "[data-sid]" }),
       ).toBeNull();
     });
+
+    it("still retries unknown entries when an assignment is deleted during a delayed retry", async () => {
+      const user = userEvent.setup();
+      const client = createClient();
+      let realmUp = false;
+      let releaseRetry: () => void = () => {};
+      const hanging = new Promise<void>((resolve) => {
+        releaseRetry = resolve;
+      });
+      vi.mocked(client.getSidsInfo).mockImplementation(async (items) => {
+        // The retry scan hangs until released, so the deletion lands while
+        // that request is still in flight.
+        if (items.some((item) => item.sid === "flaky") && realmUp) {
+          await hanging;
+        }
+        return items.map((item) => ({
+          sid: item.sid,
+          type: item.type,
+          resolution:
+            item.sid === "flaky" && !realmUp
+              ? ("unknown" as const)
+              : item.sid === "alice"
+                ? ("found" as const)
+                : ("not-found" as const),
+        }));
+      });
+      renderPage(withEntries(["alice", "flaky", "ghost"]), client);
+      await selectNotFound(user);
+
+      expect(
+        await screen.findByText(
+          /1 entry could not be checked against the security realm/,
+        ),
+      ).toBeInTheDocument();
+
+      realmUp = true;
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      // Deleting an assignment restarts the scan effect and aborts the
+      // in-flight retry; the unknown entry must still be asked about again.
+      await user.click(within(cardOf("ghost")).getByLabelText("Remove user"));
+      releaseRetry();
+
+      expect(
+        await screen.findByText("flaky", { selector: "[data-sid]" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/could not be checked/)).toBeNull();
+    });
   });
 
   it("does not confuse a role named like the ambiguous filter with the ambiguous filter itself", async () => {
