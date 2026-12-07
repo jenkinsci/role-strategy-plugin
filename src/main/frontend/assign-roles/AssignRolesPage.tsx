@@ -127,6 +127,10 @@ export function AssignRolesPage({
   }>({ status: "idle", items: null, checked: 0, total: 0 });
   const [scanAttempt, setScanAttempt] = useState(0);
   const retriedAttempt = useRef(0);
+  // Attempt whose scan actually ran to completion. An attempt aborted by an
+  // entries change mid-flight never completes, so it must not consume the
+  // retry: the restarted scan still owes the unknown entries a re-ask.
+  const completedAttempt = useRef(0);
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<ReadonlySet<string>>(new Set());
   const [mode, setMode] = useState<"closed" | "add" | { edit: string }>(
@@ -359,7 +363,7 @@ export function AssignRolesPage({
       setRealmScan({ status: "idle", items: null, checked: 0, total: 0 });
       return;
     }
-    const retry = retriedAttempt.current !== scanAttempt;
+    const retry = completedAttempt.current !== scanAttempt;
     retriedAttempt.current = scanAttempt;
     const pending = realmLookupItems.filter((item) => {
       const info = sidInfoRef.current[infoKey(item.type, item.sid)];
@@ -399,6 +403,7 @@ export function AssignRolesPage({
             total,
           });
         }
+        completedAttempt.current = scanAttempt;
         setRealmScan({
           status: "done",
           items: realmLookupItems,
@@ -408,6 +413,7 @@ export function AssignRolesPage({
       } catch (err) {
         if (!active || controller.signal.aborted) return;
         console.error("Failed to resolve sids", err);
+        completedAttempt.current = scanAttempt;
         setRealmScan({
           status: "done",
           items: realmLookupItems,
