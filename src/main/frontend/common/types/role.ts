@@ -22,4 +22,10 @@ export interface Role {
   /** Item roles only; set when the role takes its permissions from a template. */
   templateName?: string;
   permissionIds: string[];
+  /**
+   * Set on the folder Manage Roles page only: false for a role in the folder
+   * that the current user cannot change from there, because it grants
+   * permissions they lack or takes its permissions from a template.
+   */
+  canEdit?: boolean;
 }

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -516,5 +516,89 @@ describe("ManageRolesPage", () => {
       "^(?:\\Qa/b\\E|\\Qc\\E)(?s:/.*)?$",
     );
     expect(folderPattern(["x\\Ey"])).toBe("^(?:\\Qx\\E\\\\E\\Qy\\E)(?s:/.*)?$");
+  });
+
+  describe("on a folder page", () => {
+    const folderBootstrap = (): ManageRolesBootstrap => ({
+      globalRoles: typeBootstrap({ visible: false, canEdit: false }),
+      slaveRoles: typeBootstrap({ visible: false, canEdit: false }),
+      projectRoles: typeBootstrap({
+        permissionGroups: [
+          {
+            title: "Job",
+            permissions: [
+              {
+                id: "job.read",
+                name: "Read",
+                description: "",
+                impliedByList: [],
+              },
+              {
+                id: "job.delete",
+                name: "Delete",
+                description: "",
+                impliedByList: [],
+              },
+            ],
+          },
+        ],
+        roles: [
+          {
+            name: "team-leads",
+            pattern: folderPattern(["TeamA"]),
+            folders: ["TeamA"],
+            permissionIds: ["job.read"],
+            canEdit: true,
+          },
+          {
+            name: "sub-deleters",
+            pattern: folderPattern(["TeamA/Sub"]),
+            folders: ["TeamA/Sub"],
+            permissionIds: ["job.delete"],
+            canEdit: false,
+          },
+        ],
+      }),
+      templates: [],
+      folderScope: "TeamA",
+      grantablePermissionIds: ["job.read"],
+    });
+
+    it("offers edit and delete only for roles the user can change", () => {
+      renderPage(folderBootstrap());
+      expect(screen.getAllByLabelText("Edit role")).toHaveLength(1);
+      expect(screen.getAllByLabelText("Delete role")).toHaveLength(1);
+    });
+
+    it("adds a role scoped to the folder with only grantable permissions", async () => {
+      const user = userEvent.setup();
+      const client = renderPage(folderBootstrap());
+
+      await user.click(addButton);
+      expect(await screen.findByText("Add item role")).toBeInTheDocument();
+      expect(screen.queryByRole("radio")).toBeNull();
+      const dialog = screen.getByRole("dialog");
+      expect(within(dialog).queryByText("Delete")).toBeNull();
+
+      await user.type(within(dialog).getByLabelText("Name"), "readers");
+      await user.click(within(dialog).getByRole("button", { name: "Add" }));
+
+      await waitFor(() =>
+        expect(client.addRole).toHaveBeenCalledWith(
+          "projectRoles",
+          "readers",
+          [],
+          false,
+          undefined,
+          undefined,
+          ["TeamA"],
+          undefined,
+        ),
+      );
+      // The new role is editable like the user's other roles.
+      await waitFor(() =>
+        expect(screen.getAllByLabelText("Edit role")).toHaveLength(2),
+      );
+    });
   });
 });

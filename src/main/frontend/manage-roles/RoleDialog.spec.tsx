@@ -446,4 +446,65 @@ describe("RoleDialog", () => {
       );
     });
   });
+
+  describe("on a folder page", () => {
+    const loadFolders = vi.fn().mockResolvedValue(["TeamA", "TeamA/Sub"]);
+
+    it("starts with the folder, offers no pattern or template, and submits folders", async () => {
+      const user = userEvent.setup();
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      render(
+        <RoleDialog
+          {...baseProps}
+          roleType="projectRoles"
+          templates={[]}
+          folderScope="TeamA"
+          initialFolders={["TeamA"]}
+          loadFolders={loadFolders}
+          onSubmit={onSubmit}
+        />,
+      );
+
+      expect(screen.queryByRole("radio")).toBeNull();
+      expect(screen.queryByLabelText("Pattern")).toBeNull();
+      expect(screen.queryByLabelText("Permission template")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Remove TeamA" }),
+      ).toBeInTheDocument();
+
+      await user.type(screen.getByLabelText("Name"), "team-builders");
+      await user.click(screen.getByRole("button", { name: "Add" }));
+
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ folders: ["TeamA"], pattern: undefined }),
+      );
+    });
+
+    it("blocks folders outside the folder, including look-alike names", async () => {
+      const user = userEvent.setup();
+      render(
+        <RoleDialog
+          {...baseProps}
+          roleType="projectRoles"
+          templates={[]}
+          folderScope="TeamA"
+          initialFolders={["TeamA/Sub"]}
+          loadFolders={loadFolders}
+          onSubmit={vi.fn()}
+        />,
+      );
+      await user.type(screen.getByLabelText("Name"), "escape");
+      const submit = screen.getByRole("button", { name: "Add" });
+      expect(submit).toBeEnabled();
+
+      await user.type(
+        screen.getByRole("combobox", { name: "Folders" }),
+        "TeamA-old",
+      );
+      expect(submit).toBeDisabled();
+      expect(
+        screen.getByText(/Only TeamA and folders inside it/),
+      ).toHaveTextContent("remove TeamA-old");
+    });
+  });
 });

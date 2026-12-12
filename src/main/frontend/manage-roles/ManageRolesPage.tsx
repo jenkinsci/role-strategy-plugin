@@ -121,6 +121,21 @@ export function ManageRolesPage({
     [active.permissionGroups],
   );
 
+  // On a folder page the dialog offers only the permissions the user holds on
+  // the folder; the cards still show every permission a role grants.
+  const { folderScope, grantablePermissionIds } = bootstrap;
+  const dialogPermissionGroups = useMemo(() => {
+    if (!grantablePermissionIds) return active.permissionGroups;
+    const grantable = new Set(grantablePermissionIds);
+    return active.permissionGroups
+      .map((g) => ({
+        ...g,
+        permissions: g.permissions.filter((p) => grantable.has(p.id)),
+      }))
+      .filter((g) => g.permissions.length > 0);
+  }, [active.permissionGroups, grantablePermissionIds]);
+  const canEditRole = (role: Role) => active.canEdit && role.canEdit !== false;
+
   const selectTab = (key: string) => {
     const tab = visibleTabs.find((t) => t.key === key);
     if (!tab || tab.key === activeKey) return;
@@ -181,6 +196,8 @@ export function ManageRolesPage({
       agents: input.agents,
       templateName: template?.name,
       permissionIds: template ? template.permissionIds : input.permissionIds,
+      // Only roles the user can change are saved from the dialog.
+      canEdit: folderScope ? true : undefined,
     };
   };
 
@@ -347,7 +364,7 @@ export function ManageRolesPage({
                 )}
                 summaryPlaceholder="No permissions"
                 actions={
-                  active.canEdit && (
+                  canEditRole(role) && (
                     <>
                       <IconButton
                         tooltip="Edit role"
@@ -363,7 +380,7 @@ export function ManageRolesPage({
                     </>
                   )
                 }
-                readOnly={!active.canEdit}
+                readOnly={!canEditRole(role)}
                 body={
                   <PermissionGroups
                     groups={active.permissionGroups}
@@ -384,12 +401,14 @@ export function ManageRolesPage({
           submitLabel="Add"
           allowNameEdit
           existingNames={new Set(roles.map((r) => r.name))}
-          permissionGroups={active.permissionGroups}
+          permissionGroups={dialogPermissionGroups}
           templates={bootstrap.templates}
+          folderScope={folderScope}
           checkPatternUrl={checkPatternUrl}
           rootUrl={rootUrl}
           initialName=""
           initialPattern=".*"
+          initialFolders={folderScope ? [folderScope] : undefined}
           loadFolders={loadFolders}
           loadAgents={loadAgents}
           initialTemplateName=""
@@ -405,8 +424,9 @@ export function ManageRolesPage({
           submitLabel="Save"
           allowNameEdit={false}
           existingNames={new Set()}
-          permissionGroups={active.permissionGroups}
+          permissionGroups={dialogPermissionGroups}
           templates={bootstrap.templates}
+          folderScope={folderScope}
           checkPatternUrl={checkPatternUrl}
           rootUrl={rootUrl}
           initialName={editing.name}

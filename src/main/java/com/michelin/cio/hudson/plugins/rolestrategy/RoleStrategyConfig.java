@@ -337,7 +337,7 @@ public class RoleStrategyConfig extends ManagementLink {
     return json;
   }
 
-  private static JSONObject roleToJson(Role role, RoleType roleType) {
+  static JSONObject roleToJson(Role role, RoleType roleType) {
     JSONObject roleJson = new JSONObject();
     roleJson.put("name", role.getName());
     if (roleType != RoleType.Global) {
@@ -373,7 +373,7 @@ public class RoleStrategyConfig extends ManagementLink {
     return templateJson;
   }
 
-  private static JSONArray permissionGroupsToJson(RoleBasedAuthorizationStrategy.DescriptorImpl descriptor, String type) {
+  static JSONArray permissionGroupsToJson(RoleBasedAuthorizationStrategy.DescriptorImpl descriptor, String type) {
     JSONArray groupsArray = new JSONArray();
     List<PermissionGroup> groups = descriptor.getGroups(type);
     Set<PermissionGroup> deduped = new LinkedHashSet<>(groups);
