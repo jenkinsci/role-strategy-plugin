@@ -45,6 +45,12 @@ interface RoleDialogProps {
   loadAgents?: (query: string, max: number) => Promise<string[]>;
   initialTemplateName: string;
   initialPermissionIds: string[];
+  /**
+   * Full name of the folder whose roles are managed, on a folder page. The
+   * role is then always scoped to folders, each of which must be this folder
+   * or inside it.
+   */
+  folderScope?: string;
   onCancel: () => void;
   onSubmit: (input: RoleDialogResult) => Promise<void>;
 }
@@ -67,6 +73,7 @@ export function RoleDialog({
   loadAgents,
   initialTemplateName,
   initialPermissionIds,
+  folderScope,
   onCancel,
   onSubmit,
 }: RoleDialogProps) {
@@ -92,7 +99,9 @@ export function RoleDialog({
   // A new role starts with the list, the first option; an existing role
   // opens with the scope it has. Only the add dialog allows editing the name.
   const [scope, setScope] = useState<Scope>(
-    allowNameEdit || initialNames.length > 0 ? "names" : "pattern",
+    allowNameEdit || initialNames.length > 0 || folderScope !== undefined
+      ? "names"
+      : "pattern",
   );
   const [patternError, setPatternError] = useState<string | null>(null);
   const [templateName, setTemplateName] = useState(initialTemplateName);
@@ -149,7 +158,14 @@ export function RoleDialog({
   // A name typed but not added yet still counts, and is saved with the rest.
   const submittedNames =
     scopeKind === null ? names : withPendingName(scopeKind, names, nameInput);
-  const namesInvalid = usesNames && submittedNames.length === 0;
+  const namesOutsideScope =
+    folderScope === undefined
+      ? []
+      : submittedNames.filter(
+          (n) => n !== folderScope && !n.startsWith(`${folderScope}/`),
+        );
+  const namesInvalid =
+    usesNames && (submittedNames.length === 0 || namesOutsideScope.length > 0);
   const canSubmit =
     trimmedName !== "" &&
     !nameTaken &&
@@ -239,7 +255,7 @@ export function RoleDialog({
             </div>
           )}
         </div>
-        {scopeKind && (
+        {scopeKind && folderScope === undefined && (
           <div className="jenkins-form-item">
             <div className="jenkins-form-label" id="rsp-role-scope-label">
               Applies to
@@ -292,8 +308,15 @@ export function RoleDialog({
               onInputChange={setNameInput}
               loadNames={loadNames}
             />
+            {namesOutsideScope.length > 0 && (
+              <div className="jenkins-form-description jenkins-!-color-red">
+                {`Only ${folderScope} and folders inside it can be used here: remove ${namesOutsideScope.join(", ")}.`}
+              </div>
+            )}
             <div className="jenkins-form-description">
-              {namesInvalid ? `Add at least one ${scopeKind}. ` : ""}
+              {submittedNames.length === 0
+                ? `Add at least one ${scopeKind}. `
+                : ""}
               {scopeKind === "folder"
                 ? "The role applies to each folder and to everything inside it."
                 : "The role applies to each agent listed."}

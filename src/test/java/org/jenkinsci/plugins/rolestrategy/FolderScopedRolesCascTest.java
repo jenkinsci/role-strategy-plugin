@@ -10,6 +10,7 @@ import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.michelin.cio.hudson.plugins.rolestrategy.Role;
 import com.michelin.cio.hudson.plugins.rolestrategy.RoleBasedAuthorizationStrategy;
@@ -47,6 +48,25 @@ class FolderScopedRolesCascTest {
     assertThat(exported, containsString("folders:\n      - \"Team/Ops\"\n      - \"Team/Special\"\n      name: \"special-builders\""));
     assertThat(exported, containsString("pattern: \"Team/Other/.*\""));
     assertThat(exported, not(containsString("\\\\Q")));
+  }
+
+  @Test
+  @ConfiguredWithCode("Configuration-as-Code-Folder-Role-Management.yml")
+  void importsAndExportsFolderRoleManagement(JenkinsConfiguredWithCodeRule j) throws Exception {
+    RoleBasedAuthorizationStrategy rbas = (RoleBasedAuthorizationStrategy) j.jenkins.getAuthorizationStrategy();
+    assertTrue(rbas.isFolderRoleManagement());
+    ConfigurationContext context = new ConfigurationContext(ConfiguratorRegistry.get());
+    assertThat(toYamlString(getJenkinsRoot(context).get("authorizationStrategy")),
+        containsString("folderRoleManagement: true"));
+  }
+
+  @Test
+  @ConfiguredWithCode("Configuration-as-Code-Folders.yml")
+  void leavesFolderRoleManagementOffAndOutOfTheExportByDefault(JenkinsConfiguredWithCodeRule j) throws Exception {
+    assertFalse(((RoleBasedAuthorizationStrategy) j.jenkins.getAuthorizationStrategy()).isFolderRoleManagement());
+    ConfigurationContext context = new ConfigurationContext(ConfiguratorRegistry.get());
+    assertThat(toYamlString(getJenkinsRoot(context).get("authorizationStrategy")),
+        not(containsString("folderRoleManagement")));
   }
 
   private ConfiguratorException configureFails(String resource) {

@@ -146,7 +146,10 @@ public class RoleBasedAuthorizationStrategyConfigurator extends BaseConfigurator
               return new GrantedRoles(globalRoles, projectRoles, agentRoles);
             }),
             new MultivaluedAttribute<RoleBasedAuthorizationStrategy, PermissionTemplateDefinition>("permissionTemplates",
-                PermissionTemplateDefinition.class).getter(target -> getPermissionTemplateDefinitions(target.getPermissionTemplates()))
+                PermissionTemplateDefinition.class).getter(target -> getPermissionTemplateDefinitions(target.getPermissionTemplates())),
+            new Attribute<RoleBasedAuthorizationStrategy, Boolean>("folderRoleManagement", Boolean.class)
+                .getter(RoleBasedAuthorizationStrategy::isFolderRoleManagement)
+                .setter(RoleBasedAuthorizationStrategy::setFolderRoleManagement)
     ));
   }
 
