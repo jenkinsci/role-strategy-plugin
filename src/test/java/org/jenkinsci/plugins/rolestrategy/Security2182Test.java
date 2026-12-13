@@ -23,7 +23,7 @@ import org.jvnet.hudson.test.recipes.LocalData;
 
 @WithJenkins
 class Security2182Test {
-  private static final String BUILD_CONTENT = "Started by user";
+  private static final String BUILD_CONTENT = "Started by";
   private static final String JOB_CONTENT = "Full project name: folder/job";
 
   @Test
