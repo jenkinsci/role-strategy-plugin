@@ -51,6 +51,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import jenkins.model.Jenkins;
 import net.sf.json.JSON;
@@ -335,19 +336,7 @@ public class FolderRolesAction implements Action, StaplerProxy {
       rsp.sendError(HttpServletResponse.SC_BAD_REQUEST, "Permission templates cannot be used from a folder.");
       return;
     }
-    Set<Permission> grantable = grantablePermissions();
     Set<Permission> permissions = PermissionHelper.fromStrings(Arrays.asList(permissionIds.split(",")), true);
-    Set<String> notGrantable = new LinkedHashSet<>();
-    for (Permission p : permissions) {
-      if (!grantable.contains(p)) {
-        notGrantable.add(p.getId());
-      }
-    }
-    if (!notGrantable.isEmpty()) {
-      rsp.sendError(HttpServletResponse.SC_FORBIDDEN,
-          "You can only grant permissions you have on " + scope() + ": " + String.join(", ", notGrantable));
-      return;
-    }
     Role role;
     try {
       role = Role.forFolders(name, Arrays.asList(folders.split(RoleBasedAuthorizationStrategy.NAME_SEPARATOR)),
@@ -361,7 +350,17 @@ public class FolderRolesAction implements Action, StaplerProxy {
       return;
     }
     final RoleMap roleMap = itemRoles(strategy);
-    finish(roleMap.withRoleLock(() -> {
+    finish(locked(strategy, grantable -> {
+      Set<String> notGrantable = new LinkedHashSet<>();
+      for (Permission p : permissions) {
+        if (!grantable.contains(p)) {
+          notGrantable.add(p.getId());
+        }
+      }
+      if (!notGrantable.isEmpty()) {
+        return new Refusal(HttpServletResponse.SC_FORBIDDEN,
+            "You can only grant permissions you have on " + scope() + ": " + String.join(", ", notGrantable));
+      }
       Role existing = roleMap.getRole(name);
       if (existing == null) {
         roleMap.addRole(role);
@@ -390,9 +389,8 @@ public class FolderRolesAction implements Action, StaplerProxy {
     if (!checkType(type)) {
       return;
     }
-    final Set<Permission> grantable = grantablePermissions();
     final RoleMap roleMap = itemRoles(strategy);
-    finish(roleMap.withRoleLock(() -> {
+    finish(locked(strategy, grantable -> {
       List<Role> toRemove = new ArrayList<>();
       for (String roleName : roleNames.split(",")) {
         Role role = manageableRole(roleMap, roleName.trim(), grantable);
@@ -454,9 +452,8 @@ public class FolderRolesAction implements Action, StaplerProxy {
     if (!checkType(type)) {
       return;
     }
-    final Set<Permission> grantable = grantablePermissions();
     final RoleMap roleMap = itemRoles(strategy);
-    finish(roleMap.withRoleLock(() -> {
+    finish(locked(strategy, grantable -> {
       Role role = manageableRole(roleMap, roleName, grantable);
       if (role == null) {
         return cannotChange(roleName);
@@ -496,9 +493,8 @@ public class FolderRolesAction implements Action, StaplerProxy {
     if (!checkType(type)) {
       return;
     }
-    final Set<Permission> grantable = grantablePermissions();
     final RoleMap roleMap = itemRoles(strategy);
-    finish(roleMap.withRoleLock(() -> {
+    finish(locked(strategy, grantable -> {
       for (Role role : manageableRoles(strategy, grantable)) {
         roleMap.unAssignRole(role, sid);
       }
@@ -626,6 +622,24 @@ public class FolderRolesAction implements Action, StaplerProxy {
   private Refusal cannotChange(String roleName) {
     return new Refusal(HttpServletResponse.SC_FORBIDDEN,
         "The role " + roleName + " cannot be changed from " + scope() + ".");
+  }
+
+  /**
+   * Runs a change while holding the role locks of the global and the item role maps, which every change to a role or
+   * to its assignments takes, after checking again that the user may configure the folder. The action is given the
+   * permissions the user holds on the folder at that point, so neither a role nor the user's own permissions can
+   * change between the checks the action makes and its change: an administrator revoking a permission while the
+   * request waited for the locks is seen. Item permissions come only from those two maps; nothing else takes both
+   * locks, so taking them in this order cannot deadlock.
+   */
+  @CheckForNull
+  private Refusal locked(RoleBasedAuthorizationStrategy strategy, Function<Set<Permission>, Refusal> action) {
+    return strategy.getRoleMap(RoleType.Global).withRoleLock(() -> itemRoles(strategy).withRoleLock(() -> {
+      if (!folder.hasPermission(Item.CONFIGURE)) {
+        return new Refusal(HttpServletResponse.SC_FORBIDDEN, "You can no longer configure " + scope() + ".");
+      }
+      return action.apply(grantablePermissions());
+    }));
   }
 
   /** Why a change was not made: the status and message to answer the request with. */

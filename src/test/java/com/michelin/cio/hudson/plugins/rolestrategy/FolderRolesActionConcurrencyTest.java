@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import com.cloudbees.hudson.plugins.folder.Folder;
 import com.synopsys.arc.jenkins.plugins.rolestrategy.RoleType;
 import hudson.model.Item;
+import hudson.security.Permission;
 import java.net.URL;
 import java.util.List;
 import java.util.Set;
@@ -23,8 +24,9 @@ import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 /**
- * A change from a folder is checked and made as one step, so a role that someone else replaces in between with one the
- * folder administrator could not have changed is not changed.
+ * A change from a folder is checked and made as one step, so neither a role nor the folder administrator's own
+ * permissions can change between the check and the change: a role replaced in between with one the folder
+ * administrator could not have changed is not changed, and permissions revoked in between are not handed out.
  */
 @WithJenkins
 class FolderRolesActionConcurrencyTest {
@@ -52,20 +54,49 @@ class FolderRolesActionConcurrencyTest {
 
   @Test
   void assignmentDoesNotLandOnARoleReplacedWhileItWaited() throws Exception {
+    // An administrator replaces the role with one granting Delete, which lead does not hold.
+    assertEquals(403, assignToDevWhile(() -> replaceRole("sub-builders", "TeamA/Sub", Item.DELETE)));
+    assertDevNotAssigned();
+  }
+
+  @Test
+  void assignmentIsRefusedWhenTheCallerLostThePermissionWhileItWaited() throws Exception {
+    // An administrator takes Build away from lead, so lead can no longer hand it out.
+    assertEquals(403, assignToDevWhile(() -> replaceRole("team-a-leads", "TeamA", Item.READ, Item.DISCOVER,
+        Item.CONFIGURE)));
+    assertDevNotAssigned();
+  }
+
+  @Test
+  void assignmentIsRefusedWhenTheCallerLostConfigureWhileItWaited() throws Exception {
+    assertEquals(403, assignToDevWhile(() -> replaceRole("team-a-leads", "TeamA", Item.READ, Item.DISCOVER,
+        Item.BUILD)));
+    assertDevNotAssigned();
+  }
+
+  /** Sends lead's request to assign sub-builders to dev, and makes the change while the request waits for the lock. */
+  private int assignToDevWhile(Runnable change) throws Exception {
     RoleMap roleMap = rbas.getRoleMap(RoleType.Project);
     CompletableFuture<Integer> status = roleMap.withRoleLock(() -> {
       CompletableFuture<Integer> request = CompletableFuture.supplyAsync(() -> assignToDev());
       awaitRequestBlockedOnTheRoleLock();
-      // An administrator replaces the role with one granting Delete, which lead does not hold.
-      Role old = roleMap.getRole("sub-builders");
-      roleMap.removeRole(old);
-      roleMap.addRole(Role.forFolders("sub-builders", List.of("TeamA/Sub"), Set.of(Item.DELETE), null, null),
-          Set.of());
+      change.run();
       return request;
     });
+    return status.get(60, TimeUnit.SECONDS);
+  }
 
-    assertEquals(403, status.get(60, TimeUnit.SECONDS));
-    Set<PermissionEntry> sids = roleMap.getSidEntriesForRole("sub-builders");
+  /** Replaces the role with one on the folder granting the permissions, keeping its assignments. */
+  private void replaceRole(String name, String folder, Permission... permissions) {
+    RoleMap roleMap = rbas.getRoleMap(RoleType.Project);
+    Role old = roleMap.getRole(name);
+    Set<PermissionEntry> sids = Set.copyOf(roleMap.getSidEntriesForRole(name));
+    roleMap.removeRole(old);
+    roleMap.addRole(Role.forFolders(name, List.of(folder), Set.of(permissions), null, null), sids);
+  }
+
+  private void assertDevNotAssigned() {
+    Set<PermissionEntry> sids = rbas.getRoleMap(RoleType.Project).getSidEntriesForRole("sub-builders");
     assertNotNull(sids);
     assertFalse(sids.contains(new PermissionEntry(AuthorizationType.USER, "dev")));
   }
