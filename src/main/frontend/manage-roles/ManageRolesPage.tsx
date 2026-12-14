@@ -450,6 +450,7 @@ export function ManageRolesPage({
           kind={matching.kind}
           pattern={matching.pattern}
           label={matching.label}
+          folder={folderScope !== undefined ? matching.folder : undefined}
           client={client}
           onClose={() => setMatching(null)}
         />

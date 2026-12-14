@@ -51,8 +51,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
-import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 import java.util.stream.Collectors;
 import jenkins.model.Jenkins;
 import net.sf.json.JSON;
@@ -362,26 +360,24 @@ public class FolderRolesAction implements Action, StaplerProxy {
       rsp.sendError(HttpServletResponse.SC_BAD_REQUEST, "Every folder must be " + scope() + " or inside it.");
       return;
     }
-    RoleMap roleMap = itemRoles(strategy);
-    synchronized (strategy) {
+    final RoleMap roleMap = itemRoles(strategy);
+    finish(roleMap.withRoleLock(() -> {
       Role existing = roleMap.getRole(name);
-      if (existing != null) {
-        if (!Boolean.parseBoolean(overwrite)) {
-          rsp.sendError(HttpServletResponse.SC_BAD_REQUEST, "A role with name " + name + " already exists.");
-          return;
-        }
-        if (!isManageable(existing, grantable)) {
-          rsp.sendError(HttpServletResponse.SC_FORBIDDEN, "The role " + name + " cannot be changed from " + scope() + ".");
-          return;
-        }
-        Set<PermissionEntry> sids = roleMap.getSidEntriesForRole(name);
-        roleMap.removeRole(existing);
-        roleMap.addRole(role, sids != null ? sids : Collections.emptySet());
-      } else {
+      if (existing == null) {
         roleMap.addRole(role);
+        return null;
       }
-      RoleBasedAuthorizationStrategy.persistChanges();
-    }
+      if (!Boolean.parseBoolean(overwrite)) {
+        return new Refusal(HttpServletResponse.SC_BAD_REQUEST, "A role with name " + name + " already exists.");
+      }
+      if (!isManageable(existing, grantable)) {
+        return cannotChange(name);
+      }
+      Set<PermissionEntry> sids = roleMap.getSidEntriesForRole(name);
+      roleMap.removeRole(existing);
+      roleMap.addRole(role, sids != null ? sids : Collections.emptySet());
+      return null;
+    }));
   }
 
   /**
@@ -394,20 +390,20 @@ public class FolderRolesAction implements Action, StaplerProxy {
     if (!checkType(type)) {
       return;
     }
-    Set<Permission> grantable = grantablePermissions();
-    RoleMap roleMap = itemRoles(strategy);
-    synchronized (strategy) {
+    final Set<Permission> grantable = grantablePermissions();
+    final RoleMap roleMap = itemRoles(strategy);
+    finish(roleMap.withRoleLock(() -> {
       List<Role> toRemove = new ArrayList<>();
       for (String roleName : roleNames.split(",")) {
         Role role = manageableRole(roleMap, roleName.trim(), grantable);
         if (role == null) {
-          return;
+          return cannotChange(roleName.trim());
         }
         toRemove.add(role);
       }
       toRemove.forEach(roleMap::removeRole);
-      RoleBasedAuthorizationStrategy.persistChanges();
-    }
+      return null;
+    }));
   }
 
   /** Assigns an ambiguous sid; see {@link RoleBasedAuthorizationStrategy#doAssignRole}. */
@@ -458,19 +454,20 @@ public class FolderRolesAction implements Action, StaplerProxy {
     if (!checkType(type)) {
       return;
     }
-    RoleMap roleMap = itemRoles(strategy);
-    synchronized (strategy) {
-      Role role = manageableRole(roleMap, roleName, grantablePermissions());
+    final Set<Permission> grantable = grantablePermissions();
+    final RoleMap roleMap = itemRoles(strategy);
+    finish(roleMap.withRoleLock(() -> {
+      Role role = manageableRole(roleMap, roleName, grantable);
       if (role == null) {
-        return;
+        return cannotChange(roleName);
       }
       if (add) {
         roleMap.assignRole(role, sid);
       } else {
-        roleMap.deleteRoleSid(sid, role.getName());
+        roleMap.unAssignRole(role, sid);
       }
-      RoleBasedAuthorizationStrategy.persistChanges();
-    }
+      return null;
+    }));
   }
 
   /** Removes an ambiguous sid from every role that can be changed from here; its other assignments are kept. */
@@ -499,13 +496,14 @@ public class FolderRolesAction implements Action, StaplerProxy {
     if (!checkType(type)) {
       return;
     }
-    RoleMap roleMap = itemRoles(strategy);
-    synchronized (strategy) {
-      for (Role role : manageableRoles(strategy, grantablePermissions())) {
-        roleMap.deleteRoleSid(sid, role.getName());
+    final Set<Permission> grantable = grantablePermissions();
+    final RoleMap roleMap = itemRoles(strategy);
+    finish(roleMap.withRoleLock(() -> {
+      for (Role role : manageableRoles(strategy, grantable)) {
+        roleMap.unAssignRole(role, sid);
       }
-      RoleBasedAuthorizationStrategy.persistChanges();
-    }
+      return null;
+    }));
   }
 
   /** The assignments of the roles that can be changed from here, as the Assign Roles page shows them. */
@@ -563,33 +561,39 @@ public class FolderRolesAction implements Action, StaplerProxy {
     writeJson(result);
   }
 
-  /** Lists items in this folder (and the folder itself) whose full name matches {@code pattern}. */
+  /**
+   * Lists what a folder-scoped role on {@code folder} covers: the folder and the items inside it, compared by whole path
+   * segments as {@link Role#forFolders} does. This takes a folder name rather than a regular expression like
+   * {@link RoleBasedAuthorizationStrategy#doGetMatchingJobs}, because folder roles are the only ones managed here and
+   * people who may only configure a folder must not be able to run arbitrary expressions on the controller.
+   */
   @GET
-  public void doGetMatchingJobs(@QueryParameter(required = true) String pattern,
-      @QueryParameter int maxJobs) throws IOException {
+  public void doGetItemsInFolder(@QueryParameter(required = true) String folder,
+      @QueryParameter int maxItems) throws IOException {
     checkAccess();
-    Pattern compiled;
-    try {
-      compiled = Pattern.compile(pattern);
-    } catch (PatternSyntaxException e) {
-      Stapler.getCurrentResponse2().sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid pattern: " + e.getMessage());
+    String name = Util.fixNull(folder).trim();
+    if (!isWithinScope(name)) {
+      Stapler.getCurrentResponse2().sendError(HttpServletResponse.SC_BAD_REQUEST,
+          "The folder must be " + scope() + " or inside it.");
       return;
     }
-    List<String> matching = new ArrayList<>();
+    List<String> items = new ArrayList<>();
     int count = 0;
-    if (compiled.matcher(scope()).matches()) {
+    Item item = Jenkins.get().getItemByFullName(name);
+    if (item != null) {
       count++;
-      matching.add(scope());
-    }
-    for (Item item : Items.allItems((ItemGroup<?>) folder, Item.class,
-        i -> compiled.matcher(i.getFullName()).matches())) {
-      count++;
-      if (matching.size() < maxJobs) {
-        matching.add(item.getFullName());
+      items.add(item.getFullName());
+      if (item instanceof ItemGroup<?> group) {
+        for (Item child : Items.allItems(group, Item.class)) {
+          count++;
+          if (items.size() < maxItems) {
+            items.add(child.getFullName());
+          }
+        }
       }
     }
     JSONObject result = new JSONObject();
-    result.put("matchingJobs", matching);
+    result.put("matchingJobs", items.subList(0, Math.min(Math.max(maxItems, 0), items.size())));
     result.put("itemCount", count);
     writeJson(result);
   }
@@ -605,19 +609,39 @@ public class FolderRolesAction implements Action, StaplerProxy {
   }
 
   /**
-   * The role with the given name if it can be changed from here; otherwise answers the request with a 403 and returns
-   * {@code null}. Roles that do not exist get the same answer, so the endpoint does not tell which names are in use
-   * outside the folder.
+   * The role with the given name if it can be changed from here, otherwise {@code null}. Callers hold the role lock of
+   * the map, so the role is still the one in the map when they change it: roles compare by name, and a role replaced
+   * in the meantime by someone else would otherwise receive the change.
    */
   @CheckForNull
-  private Role manageableRole(RoleMap roleMap, String roleName, Set<Permission> grantable) throws IOException {
+  private Role manageableRole(RoleMap roleMap, String roleName, Set<Permission> grantable) {
     Role role = roleMap.getRole(roleName);
-    if (role == null || !isManageable(role, grantable)) {
-      Stapler.getCurrentResponse2().sendError(HttpServletResponse.SC_FORBIDDEN,
-          "The role " + roleName + " cannot be changed from " + scope() + ".");
-      return null;
+    return role != null && isManageable(role, grantable) ? role : null;
+  }
+
+  /**
+   * Roles that do not exist get the same answer as roles that cannot be changed from here, so the endpoints do not tell
+   * which names are in use outside the folder.
+   */
+  private Refusal cannotChange(String roleName) {
+    return new Refusal(HttpServletResponse.SC_FORBIDDEN,
+        "The role " + roleName + " cannot be changed from " + scope() + ".");
+  }
+
+  /** Why a change was not made: the status and message to answer the request with. */
+  private record Refusal(int status, String message) {
+  }
+
+  /**
+   * Answers the request once the role lock is released: with the refusal if there is one, otherwise by saving the
+   * change that was made.
+   */
+  private static void finish(@CheckForNull Refusal refusal) throws IOException {
+    if (refusal != null) {
+      Stapler.getCurrentResponse2().sendError(refusal.status(), refusal.message());
+      return;
     }
-    return role;
+    RoleBasedAuthorizationStrategy.persistChanges();
   }
 
   private static void writeJson(JSON json) throws IOException {

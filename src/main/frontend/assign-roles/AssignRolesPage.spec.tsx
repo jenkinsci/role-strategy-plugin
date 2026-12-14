@@ -51,6 +51,7 @@ const createClient = (): StrategyClient => ({
   addRole: vi.fn(),
   removeRoles: vi.fn(),
   getMatchingJobs: vi.fn(),
+  getItemsInFolder: vi.fn(),
   getFolders: vi.fn(),
   getAgents: vi.fn(),
   getMatchingAgents: vi.fn(),

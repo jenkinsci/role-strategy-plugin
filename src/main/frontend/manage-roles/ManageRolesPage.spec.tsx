@@ -67,6 +67,9 @@ const createClient = (): StrategyClient => ({
   getMatchingJobs: vi
     .fn()
     .mockResolvedValue({ matchingJobs: ["dev-a"], itemCount: 1 }),
+  getItemsInFolder: vi
+    .fn()
+    .mockResolvedValue({ matchingJobs: ["TeamA/Sub"], itemCount: 1 }),
   getFolders: vi
     .fn()
     .mockResolvedValue({ folders: ["Team", "Team/Special"], count: 2 }),
@@ -562,6 +565,21 @@ describe("ManageRolesPage", () => {
       templates: [],
       folderScope: "TeamA",
       grantablePermissionIds: ["job.read"],
+    });
+
+    it("lists what a folder covers without sending a pattern", async () => {
+      const user = userEvent.setup();
+      const client = renderPage(folderBootstrap());
+
+      await user.click(screen.getByRole("button", { name: "TeamA/Sub" }));
+
+      await waitFor(() =>
+        expect(client.getItemsInFolder).toHaveBeenCalledWith("TeamA/Sub", 15),
+      );
+      expect(client.getMatchingJobs).not.toHaveBeenCalled();
+      expect(
+        await screen.findByText(/matching "TeamA\/Sub"/),
+      ).toBeInTheDocument();
     });
 
     it("offers edit and delete only for roles the user can change", () => {

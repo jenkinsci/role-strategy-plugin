@@ -273,11 +273,24 @@ class FolderRolesActionTest {
     Page folders = request("lead", HttpMethod.GET, "job/TeamA/role-strategy/getFolders?query=team");
     assertThat(JSONObject.fromObject(folders.getWebResponse().getContentAsString()).getJSONArray("folders"),
         contains("TeamA", "TeamA/Sub"));
-    Page matching = request("lead", HttpMethod.GET, "job/TeamA/role-strategy/getMatchingJobs?pattern=.*&maxJobs=10");
-    String body = matching.getWebResponse().getContentAsString();
-    assertThat(body, containsString("TeamA/Sub/app"));
-    assertThat(body, not(containsString("TeamB")));
-    assertThat(body, not(containsString("TeamA-old")));
+    Page items = request("lead", HttpMethod.GET, "job/TeamA/role-strategy/getItemsInFolder?folder=TeamA&maxItems=10");
+    JSONObject json = JSONObject.fromObject(items.getWebResponse().getContentAsString());
+    assertThat(json.getJSONArray("matchingJobs"), contains("TeamA", "TeamA/Sub", "TeamA/Sub/app"));
+    assertEquals(3, json.getInt("itemCount"));
+    Page limited = request("lead", HttpMethod.GET, "job/TeamA/role-strategy/getItemsInFolder?folder=TeamA&maxItems=2");
+    json = JSONObject.fromObject(limited.getWebResponse().getContentAsString());
+    assertEquals(2, json.getJSONArray("matchingJobs").size());
+    assertEquals(3, json.getInt("itemCount"));
+    for (String outside : List.of("TeamA-old", "TeamB", "")) {
+      assertEquals(400, request("lead", HttpMethod.GET, "job/TeamA/role-strategy/getItemsInFolder?folder=" + outside
+          + "&maxItems=10").getWebResponse().getStatusCode());
+    }
+  }
+
+  @Test
+  void regularExpressionsAreNotEvaluatedFromAFolder() throws Exception {
+    assertEquals(404, request("lead", HttpMethod.GET, "job/TeamA/role-strategy/getMatchingJobs?pattern=.*&maxJobs=10")
+        .getWebResponse().getStatusCode());
   }
 
   @Test
