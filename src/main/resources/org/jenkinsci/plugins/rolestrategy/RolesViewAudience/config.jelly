@@ -1,0 +1,6 @@
+<?jelly escape-by-default='true'?>
+<j:jelly xmlns:j="jelly:core" xmlns:f="/lib/form">
+  <f:entry title="${%Roles}" field="roles" description="${%rolesDescription}">
+    <f:textarea checkMethod="post" />
+  </f:entry>
+</j:jelly>

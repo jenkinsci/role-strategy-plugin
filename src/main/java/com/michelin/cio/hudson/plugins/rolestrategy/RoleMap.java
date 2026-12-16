@@ -967,6 +967,41 @@ public class RoleMap {
     return roleSet;
   }
 
+  /**
+   * Whether any of some roles is assigned to a user, directly or through one of their groups. Assignments match as in
+   * permission checks: with the id strategies of the security realm, including entries that can be a user or a group, and
+   * roles assigned to {@code anonymous} count for everyone.
+   *
+   * @param roleNames the names of the roles
+   * @param auth the user
+   */
+  @Restricted(NoExternalUse.class)
+  public boolean isAnyRoleAssigned(@NonNull Collection<String> roleNames, @NonNull Authentication auth) {
+    SecurityRealm realm = Jenkins.get().getSecurityRealm();
+    Set<String> users = new HashSet<>(List.of(auth.getName(), ACL.ANONYMOUS_USERNAME));
+    Set<String> groups = auth.getAuthorities().stream().map(GrantedAuthority::getAuthority).filter(Objects::nonNull)
+        .collect(Collectors.toSet());
+    for (Role role : getRoles()) {
+      if (!roleNames.contains(role.getName())) {
+        continue;
+      }
+      if (Settings.TREAT_USER_AUTHORITIES_AS_ROLES && groups.contains(role.getName())) {
+        return true;
+      }
+      Set<PermissionEntry> entries = sidsOf(role);
+      if (entries != null && entries.stream().anyMatch(entry ->
+          entry.isApplicable(true) && containsId(users, entry.getSid(), realm.getUserIdStrategy())
+              || entry.isApplicable(false) && containsId(groups, entry.getSid(), realm.getGroupIdStrategy()))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean containsId(Set<String> ids, String sid, IdStrategy strategy) {
+    return ids.contains(sid) || !FORCE_CASE_SENSITIVE && ids.stream().anyMatch(id -> strategy.equals(sid, id));
+  }
+
   private Set<String> getRolesForSidEntry(PermissionEntry entry) {
 
     Set<String> roleSet = new HashSet<>();
