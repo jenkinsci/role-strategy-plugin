@@ -65,7 +65,8 @@
     <dependency>
       <groupId>io.jenkins.plugins</groupId>
       <artifactId>auth-commons</artifactId>
-      <version>4.v3a_81b_3693e3d</version>
+      <!-- TODO replace with a release that has principalsField -->
+      <version>5-pinviews-SNAPSHOT</version>
     </dependency>
     <dependency>
       <groupId>io.jenkins.plugins</groupId>
