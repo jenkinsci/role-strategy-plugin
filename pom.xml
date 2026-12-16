@@ -33,7 +33,10 @@
   <properties>
     <changelist>999999-SNAPSHOT</changelist>
     <jenkins.baseline>2.568</jenkins.baseline>
-    <jenkins.version>${jenkins.baseline}.3</jenkins.version>
+    <!-- TODO replace with a release that has ViewAudience -->
+    <jenkins.version>2.596-defaultpins-SNAPSHOT</jenkins.version>
+    <!-- ViewAudience is in beta -->
+    <useBeta>true</useBeta>
     <gitHubRepo>jenkinsci/${project.artifactId}-plugin</gitHubRepo>
     <checkstyle.version>14.1.0</checkstyle.version>
     <hpi.compatibleSinceVersion>640</hpi.compatibleSinceVersion>
