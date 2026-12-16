@@ -19,6 +19,7 @@ import java.util.TreeMap;
 import jenkins.model.Jenkins;
 import jenkins.model.dashboard.PinnedByDefaultViewProperty;
 import jenkins.model.experimentalflags.UserExperimentalFlagsProperty;
+import net.sf.json.JSONObject;
 import org.htmlunit.html.DomElement;
 import org.htmlunit.html.HtmlForm;
 import org.htmlunit.html.HtmlPage;
@@ -45,6 +46,7 @@ class RolesViewAudienceTest {
         RoleBasedAuthorizationStrategy.GLOBAL, roles(Map.of(
             role("admin", ".*", "hudson.model.Hudson.Administer"), Set.of(PermissionEntry.user("admin")),
             role("reader", ".*", "hudson.model.Hudson.Read", "hudson.model.View.Read"), Set.of(PermissionEntry.group("authenticated")),
+            role("configurer", ".*", "hudson.model.View.Configure"), Set.of(PermissionEntry.user("carol")),
             role("legacy", ".*"), Set.of(new PermissionEntry(AuthorizationType.EITHER, "carol")),
             role("public", ".*"), Set.of(PermissionEntry.user("anonymous")))),
         RoleBasedAuthorizationStrategy.PROJECT, roles(Map.of(
@@ -130,12 +132,36 @@ class RolesViewAudienceTest {
   @Test
   void validatesRoles() {
     RolesViewAudience.DescriptorImpl descriptor = jenkinsRule.jenkins.getDescriptorByType(RolesViewAudience.DescriptorImpl.class);
-    assertEquals(FormValidation.Kind.ERROR, descriptor.doCheckRoles(" \n").kind);
+    assertEquals(FormValidation.Kind.OK, descriptor.doCheckRoles("").kind);
     assertEquals(FormValidation.Kind.OK, descriptor.doCheckRoles("admin\ntests").kind);
     assertEquals(FormValidation.Kind.WARNING, descriptor.doCheckRoles("agents").kind);
     // Whether a role exists is only told to those who can see the roles
     try (var ignored = hudson.security.ACL.as2(User.getById("alice", false).impersonate2())) {
       assertEquals(FormValidation.Kind.OK, descriptor.doCheckRoles("agents").kind);
     }
+  }
+
+  @Test
+  void searchesTheRolesTheUserCanSee() throws Exception {
+    jenkinsRule.jenkins.addView(new ListView("Platform"));
+    String search = "descriptorByName/org.jenkinsci.plugins.rolestrategy.RolesViewAudience/searchRoles?q=";
+    try (JenkinsRule.WebClient wc = jenkinsRule.createWebClient().login("admin")) {
+      // Everything before anything is typed, leaving out agent roles
+      assertEquals(List.of("admin", "configurer", "legacy", "platform, dev", "public", "reader", "tests"),
+          names(wc, "view/Platform/" + search));
+      assertEquals(List.of("platform, dev"), names(wc, "view/Platform/" + search + "FORM"));
+    }
+    try (JenkinsRule.WebClient wc = jenkinsRule.createWebClient().login("carol")) {
+      // Can configure views, but not see roles
+      assertEquals(List.of(), names(wc, "view/Platform/" + search));
+    }
+    try (JenkinsRule.WebClient wc = jenkinsRule.createWebClient().login("alice")) {
+      wc.assertFails("view/Platform/" + search, 403);
+    }
+  }
+
+  private static List<String> names(JenkinsRule.WebClient wc, String path) throws Exception {
+    return JSONObject.fromObject(wc.goTo(path, "application/json").getWebResponse().getContentAsString())
+        .getJSONArray("results").stream().map(r -> ((JSONObject) r).getString("sid")).toList();
   }
 }

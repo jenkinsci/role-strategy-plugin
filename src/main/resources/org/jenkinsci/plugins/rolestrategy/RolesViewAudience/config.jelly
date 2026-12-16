@@ -1,6 +1,7 @@
 <?jelly escape-by-default='true'?>
-<j:jelly xmlns:j="jelly:core" xmlns:f="/lib/form">
+<j:jelly xmlns:j="jelly:core" xmlns:f="/lib/form" xmlns:ac="/lib/auth-commons">
   <f:entry title="${%Roles}" field="roles" description="${%rolesDescription}">
-    <f:textarea checkMethod="post" />
+    <ac:principalsField type="ROLE" sidsOnly="true" minQueryLength="0" principals="${instance.rolesJson}"
+                        placeholder="${%Search for roles}" searchUrl="${descriptor.descriptorFullUrl}/searchRoles" />
   </f:entry>
 </j:jelly>

@@ -157,7 +157,7 @@ java -Dcom.michelin.cio.hudson.plugins.rolestrategy.RoleBasedAuthorizationStrate
 
 ### Pinning views to the dashboard for a role
 On the experimental dashboard, a view can be pinned by default for the users with a role. Edit the view, check _Pin to the dashboard by default_,
-choose _Users with roles_ and enter the names of global or item roles, one per line. Users can still unpin the view, and only see it if their
+choose _Users with roles_ and pick global or item roles. Users can still unpin the view, and only see it if their
 permissions allow it.
 
 ### Getting roles in pipelines
