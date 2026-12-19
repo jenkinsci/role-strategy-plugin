@@ -1,0 +1,11 @@
+jenkins:
+  authorizationStrategy:
+    roleBased:
+      folderRoleManagement: true
+      roles:
+        global:
+          - name: "admin"
+            permissions:
+              - "Overall/Administer"
+            entries:
+              - user: "admin"

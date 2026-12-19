@@ -60,6 +60,11 @@ export interface StrategyClient {
   ): Promise<void>;
   removeRoles(type: RoleTypeKey, roleNames: string[]): Promise<void>;
   getMatchingJobs(pattern: string, maxJobs: number): Promise<MatchingJobs>;
+  /**
+   * A folder and the items inside it. Only the folder pages offer this, in
+   * place of {@link getMatchingJobs}, which runs a regular expression.
+   */
+  getItemsInFolder(folder: string, maxItems: number): Promise<MatchingJobs>;
   /** Folders whose full name contains {@code query}, for the folder picker. */
   getFolders(query: string, max: number): Promise<FolderList>;
   /** Agents whose name contains {@code query}, for the agent picker. */
@@ -158,6 +163,8 @@ export function createStrategyClient(baseUrl: string): StrategyClient {
       }),
     getMatchingJobs: (pattern, maxJobs) =>
       getJson(url("getMatchingJobs"), { pattern, maxJobs }),
+    getItemsInFolder: (folder, maxItems) =>
+      getJson(url("getItemsInFolder"), { folder, maxItems }),
     getFolders: (query, max) => getJson(url("getFolders"), { query, max }),
     getAgents: (query, max) => getJson(url("getAgents"), { query, max }),
     getMatchingAgents: (pattern, maxAgents) =>
