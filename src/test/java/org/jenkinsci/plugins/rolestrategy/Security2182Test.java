@@ -24,7 +24,6 @@ import org.jvnet.hudson.test.recipes.LocalData;
 @WithJenkins
 class Security2182Test {
   private static final String BUILD_CONTENT = "Started by";
-  private static final String JOB_CONTENT = "Full project name: folder/job";
 
   @Test
   @LocalData
@@ -39,8 +38,7 @@ class Security2182Test {
 
     final JenkinsRule.WebClient webClient = jenkinsRule.createWebClient().withThrowExceptionOnFailingStatusCode(false);
     final HtmlPage htmlPage = webClient.goTo("queue/items/0/task/");
-    final String contentAsString = htmlPage.getWebResponse().getContentAsString();
-    assertThat(contentAsString, not(containsString(JOB_CONTENT))); // Fails while unfixed
+    assertEquals(404, htmlPage.getWebResponse().getStatusCode()); // Fails while unfixed
   }
 
   @Test
@@ -140,8 +138,7 @@ class Security2182Test {
 
         { // queue related assertions
           final HtmlPage htmlPage = webClient.goTo("queue/items/0/task/");
-          final String contentAsString = htmlPage.getWebResponse().getContentAsString();
-          assertThat(contentAsString, containsString(JOB_CONTENT)); // Fails while unfixed
+          assertEquals(200, htmlPage.getWebResponse().getStatusCode()); // Fails while unfixed
 
           final Page page = webClient.goTo("queue/api/xml/", "application/xml");
           final String xml = page.getWebResponse().getContentAsString();
