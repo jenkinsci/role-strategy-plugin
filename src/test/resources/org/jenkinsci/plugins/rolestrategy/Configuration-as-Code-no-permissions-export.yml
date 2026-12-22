@@ -12,8 +12,8 @@ roleBased:
       name: "access"
       pattern: ".*"
       permissions:
-      - "Overall/Read"
       - "Agent/Build"
+      - "Overall/Read"
     - entries:
       - group: "administrators"
       name: "admin"
@@ -25,31 +25,31 @@ roleBased:
       name: "builder"
       pattern: ".*"
       permissions:
-      - "Job/Cancel"
-      - "Overall/Read"
       - "Job/Build"
+      - "Job/Cancel"
       - "Job/Read"
       - "Job/Workspace"
+      - "Overall/Read"
     - entries:
       - user: "global-creator-user"
       name: "creator"
       pattern: ".*"
       permissions:
-      - "Overall/Read"
-      - "Job/Delete"
       - "Job/Create"
+      - "Job/Delete"
       - "Job/Read"
+      - "Overall/Read"
     items:
     - entries:
       - user: "item-creator-user"
       name: "@CurrentUserIsOwner"
       pattern: ".*"
       permissions:
-      - "Job/Cancel"
       - "Job/Build"
+      - "Job/Cancel"
+      - "Job/Configure"
       - "Job/Delete"
       - "Job/Read"
-      - "Job/Configure"
       - "Job/Workspace"
     - entries:
       - user: "item-builder-user"
@@ -64,8 +64,8 @@ roleBased:
       name: "folder-builder"
       pattern: "(?i)folder/.*"
       permissions:
-      - "Job/Cancel"
       - "Job/Build"
+      - "Job/Cancel"
       - "Job/Read"
       - "Job/Workspace"
     - entries:
@@ -73,11 +73,11 @@ roleBased:
       name: "folder-creator"
       pattern: "(?i)folder/.*"
       permissions:
-      - "Job/Cancel"
       - "Job/Build"
+      - "Job/Cancel"
+      - "Job/Configure"
       - "Job/Create"
       - "Job/Read"
-      - "Job/Configure"
       - "Job/Workspace"
     - name: "tester"
       pattern: ".*"

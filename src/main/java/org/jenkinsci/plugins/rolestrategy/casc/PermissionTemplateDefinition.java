@@ -5,9 +5,11 @@ import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 import org.kohsuke.accmod.Restricted;
 import org.kohsuke.accmod.restrictions.NoExternalUse;
 import org.kohsuke.stapler.DataBoundConstructor;
@@ -21,12 +23,23 @@ public class PermissionTemplateDefinition implements Comparable<PermissionTempla
   private transient PermissionTemplate permissionTemplate;
   private final String name;
 
-  private final Set<String> permissions;
+  // sorted, so that permissions are exported in the same order every time
+  private final SortedSet<String> permissions;
 
+  /**
+   * Creates a PermissionTemplateDefinition.
+   *
+   * @param name        Template name
+   * @param permissions Assigned permissions
+   */
   @DataBoundConstructor
   public PermissionTemplateDefinition(@NonNull String name, @CheckForNull Collection<String> permissions) {
     this.name = name;
-    this.permissions = permissions != null ? new HashSet<>(permissions) : Collections.emptySet();
+    // On export, Configuration as Code passes a list holding a single null for a template
+    // without permissions, and a TreeSet rejects null.
+    this.permissions = permissions != null
+        ? permissions.stream().filter(Objects::nonNull).collect(Collectors.toCollection(TreeSet::new))
+        : Collections.emptySortedSet();
   }
 
   /**
