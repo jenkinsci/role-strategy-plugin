@@ -8,7 +8,6 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.security.Permission;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.SortedSet;
@@ -16,6 +15,7 @@ import java.util.TreeSet;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.jenkinsci.plugins.rolestrategy.permissions.PermissionHelper;
 import org.kohsuke.accmod.Restricted;
 import org.kohsuke.accmod.restrictions.NoExternalUse;
@@ -46,7 +46,8 @@ public class RoleDefinition implements Comparable<RoleDefinition> {
   private SortedSet<String> folders;
   @CheckForNull
   private SortedSet<String> agents;
-  private final Set<String> permissions;
+  // sorted, so that permissions are exported in the same order every time
+  private final SortedSet<String> permissions;
 
   private SortedSet<RoleDefinitionEntry> entries = Collections.emptySortedSet();
 
@@ -63,7 +64,11 @@ public class RoleDefinition implements Comparable<RoleDefinition> {
     this.name = name;
     this.description = description;
     this.pattern = pattern;
-    this.permissions = permissions != null ? new HashSet<>(permissions) : Collections.emptySet();
+    // On export, Configuration as Code passes a list holding a single null for a role
+    // without permissions, and a TreeSet rejects null.
+    this.permissions = permissions != null
+        ? permissions.stream().filter(Objects::nonNull).collect(Collectors.toCollection(TreeSet::new))
+        : Collections.emptySortedSet();
   }
 
   /**
