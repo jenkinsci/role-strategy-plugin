@@ -17,6 +17,15 @@ public class ManageRolesPage extends RoleStrategyPage<ManageRolesPage> {
     super(page, baseUrl + "manage/role-strategy/manage-roles");
   }
 
+  private ManageRolesPage(String pageUrl, Page page) {
+    super(page, pageUrl);
+  }
+
+  /** The page for managing the roles of a folder, at {@code <folderUrl>role-strategy/manage-roles}. */
+  public static ManageRolesPage forFolder(Page page, String baseUrl, String folderUrl) {
+    return new ManageRolesPage(baseUrl + folderUrl + "role-strategy/manage-roles", page);
+  }
+
   @Override
   protected void waitForLoaded() {
     assertThat(page.getByRole(AriaRole.HEADING,

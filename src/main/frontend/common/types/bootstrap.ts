@@ -23,6 +23,16 @@ export interface ManageRolesBootstrap {
   slaveRoles: RoleTypeBootstrap;
   /** All permission templates, for the item-role dialog's template selector. */
   templates: PermissionTemplate[];
+  /**
+   * Full name of the folder when the page manages the roles of a folder. Roles
+   * created there must be scoped to this folder or to folders inside it.
+   */
+  folderScope?: string;
+  /**
+   * With {@link folderScope}: the permissions the current user may grant,
+   * those they hold on the folder.
+   */
+  grantablePermissionIds?: string[];
 }
 
 export interface AssignRoleTypeBootstrap {
