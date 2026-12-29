@@ -155,6 +155,27 @@ java -Dcom.michelin.cio.hudson.plugins.rolestrategy.RoleBasedAuthorizationStrate
      -jar jenkins.war
 ```
 
+### Pinning views to the dashboard for a role
+On the experimental dashboard, a view can be pinned by default for the users with a role. Edit the view, check _Pin to the dashboard by default_,
+choose _Users with roles_ and pick global or item roles. Users can still unpin the view, and only see it if their
+permissions allow it.
+
+With Configuration as Code:
+
+```yaml
+jenkins:
+  views:
+    - list:
+        name: "Payments"
+        properties:
+          - pinnedByDefault:
+              audience:
+                roles:
+                  names:
+                    - "payments-dev"
+                    - "platform-dev"
+```
+
 ### Getting roles in pipelines
 There are 2 steps available in pipeline jobs that allow to get the roles of the user running the build.
 When the build was triggered by a user via the UI or the REST API, the roles of this user are returned. In case the build was triggered

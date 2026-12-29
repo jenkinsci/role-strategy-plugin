@@ -14,7 +14,9 @@ import hudson.security.AccessControlled;
 import hudson.security.GroupDetails;
 import hudson.security.Permission;
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
@@ -29,6 +31,10 @@ import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.TestExtension;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 
 /**
@@ -243,6 +249,80 @@ class RoleMapSidIndexTest {
 
     j.jenkins.setSecurityRealm(new Realm(new IdStrategy.CaseSensitive(), new IdStrategy.CaseSensitive()));
     assertFalse(map.hasPermission(upper, Item.BUILD, RoleType.Project, null));
+  }
+
+  /** {@link RoleMap#isAnyRoleAssigned} uses the index too, for the same strategies and settings as permission checks. */
+  @Test
+  void isAnyRoleAssignedMatchesAsPermissionChecks() {
+    compareAssignedWithMatchingRules(new IdStrategy.CaseInsensitive(), new IdStrategy.CaseInsensitive(), false, 6);
+    compareAssignedWithMatchingRules(new IdStrategy.CaseSensitive(), new IdStrategy.CaseSensitive(), false, 7);
+    compareAssignedWithMatchingRules(new IdStrategy.CaseSensitiveEmailAddress(), new IdStrategy.CaseInsensitive(), false, 8);
+    compareAssignedWithMatchingRules(new IdStrategy.CaseInsensitive(), new IdStrategy.CaseInsensitive(), true, 9);
+    compareAssignedWithMatchingRules(new LengthIdStrategy(), new LengthIdStrategy(), false, 10);
+  }
+
+  private void compareAssignedWithMatchingRules(IdStrategy users, IdStrategy groups, boolean caseSensitive, long seed) {
+    j.jenkins.setSecurityRealm(new Realm(users, groups));
+    RoleMap.FORCE_CASE_SENSITIVE = caseSensitive;
+    Random random = new Random(seed);
+    AuthorizationType[] types = AuthorizationType.values();
+    for (int round = 0; round < 200; round++) {
+      SortedMap<Role, Set<PermissionEntry>> roles = new TreeMap<>();
+      for (int r = 0, count = 1 + random.nextInt(15); r < count; r++) {
+        Set<PermissionEntry> entries = new HashSet<>();
+        for (int e = 0, n = random.nextInt(5); e < n; e++) {
+          entries.add(new PermissionEntry(types[random.nextInt(types.length)], SIDS[random.nextInt(SIDS.length)]));
+        }
+        // Macro roles count by their entries, like any other
+        String name = random.nextInt(8) == 0 ? "@Stub" + r : "role" + r;
+        roles.put(role(name, Item.READ), entries);
+      }
+      RoleMap map = new RoleMap(roles);
+      for (int q = 0; q < 60; q++) {
+        Set<String> names = new HashSet<>();
+        for (int n = 0, count = random.nextInt(4); n < count; n++) {
+          names.add((random.nextBoolean() ? "@Stub" : "role") + random.nextInt(16));
+        }
+        String user = SIDS[random.nextInt(SIDS.length)];
+        List<GrantedAuthority> authorities = new ArrayList<>();
+        for (int g = 0, count = random.nextInt(3); g < count; g++) {
+          String group = SIDS[random.nextInt(SIDS.length)];
+          if (!group.isEmpty()) {
+            authorities.add(new SimpleGrantedAuthority(group));
+          }
+        }
+        Authentication auth = new UsernamePasswordAuthenticationToken(user, "", authorities);
+        boolean expected = assignedByMatchingRules(roles, names, user, authorities, users, groups, caseSensitive);
+        assertEquals(expected, map.isAnyRoleAssigned(names, auth), () -> names + " for " + auth + " in " + roles);
+      }
+    }
+  }
+
+  /** The rules of {@link #matchingRules} for a user, anonymous and the user's groups, applied to every named role. */
+  private static boolean assignedByMatchingRules(SortedMap<Role, Set<PermissionEntry>> roles, Set<String> names,
+      String user, List<GrantedAuthority> authorities, IdStrategy users, IdStrategy groups, boolean caseSensitive) {
+    List<PermissionEntry> sids = new ArrayList<>();
+    sids.add(new PermissionEntry(AuthorizationType.USER, user));
+    sids.add(new PermissionEntry(AuthorizationType.USER, "anonymous"));
+    authorities.forEach(a -> sids.add(new PermissionEntry(AuthorizationType.GROUP, a.getAuthority())));
+    for (var granted : roles.entrySet()) {
+      if (!names.contains(granted.getKey().getName())) {
+        continue;
+      }
+      for (PermissionEntry sid : sids) {
+        boolean principal = sid.getType() == AuthorizationType.USER;
+        IdStrategy strategy = principal ? users : groups;
+        for (PermissionEntry entry : granted.getValue()) {
+          boolean exact = entry.equals(sid) || entry.equals(new PermissionEntry(AuthorizationType.EITHER, sid.getSid()));
+          boolean applicable = entry.getType() == AuthorizationType.EITHER
+              || entry.getType() == (principal ? AuthorizationType.USER : AuthorizationType.GROUP);
+          if (exact || !caseSensitive && applicable && strategy.equals(entry.getSid(), sid.getSid())) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
   }
 
   private void compareWithMatchingRules(IdStrategy users, IdStrategy groups, boolean caseSensitive, long seed) {

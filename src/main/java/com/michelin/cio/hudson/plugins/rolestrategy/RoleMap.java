@@ -497,6 +497,56 @@ public class RoleMap {
       return false;
     }
 
+    /**
+     * Whether a non-macro role named in {@code names} is assigned to any of the users or groups, matching sids as
+     * {@link #grants} does.
+     */
+    boolean assignsAny(Set<String> names, List<String> userIds, List<String> groupIds) {
+      if (caseSensitive) {
+        return anyNamed(names, userIds, AuthorizationType.USER) || anyNamed(names, groupIds, AuthorizationType.GROUP);
+      }
+      return anyNamed(names, userIds, users, userKeys, userStrategy)
+          || anyNamed(names, groupIds, groups, groupKeys, groupStrategy);
+    }
+
+    private boolean anyNamed(Set<String> names, List<String> ids, AuthorizationType type) {
+      for (String id : ids) {
+        if (anyNamed(names, exact.get(new PermissionEntry(type, id)))
+            || anyNamed(names, exact.get(new PermissionEntry(AuthorizationType.EITHER, id)))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    private static boolean anyNamed(Set<String> names, @CheckForNull List<Role> roles) {
+      if (roles != null) {
+        for (Role role : roles) {
+          if (names.contains(role.getName())) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    private static boolean anyNamed(Set<String> names, List<String> ids, Map<String, List<Assignment>> assignments,
+        Map<String, String> keys, IdStrategy strategy) {
+      for (String id : ids) {
+        List<Assignment> candidates = assignments.get(key(keys, strategy, id));
+        if (candidates != null) {
+          for (Assignment candidate : candidates) {
+            // Confirmed with the strategy's own equality, as in grants
+            if (names.contains(candidate.role().getName())
+                && (candidate.sid().equals(id) || strategy.equals(candidate.sid(), id))) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    }
+
     private static String key(Map<String, String> keys, IdStrategy strategy, String sid) {
       String key = keys.get(sid);
       if (key == null) {
@@ -965,6 +1015,77 @@ public class RoleMap {
       }
     }
     return roleSet;
+  }
+
+  /**
+   * Whether any of some roles is assigned to a user, directly or through one of their groups. Assignments match as in
+   * permission checks: with the id strategies of the security realm, including entries that can be a user or a group, and
+   * roles assigned to {@code anonymous} count for everyone.
+   *
+   * @param roleNames the names of the roles
+   * @param auth the user
+   */
+  @Restricted(NoExternalUse.class)
+  public boolean isAnyRoleAssigned(@NonNull Collection<String> roleNames, @NonNull Authentication auth) {
+    Set<String> names = new HashSet<>(roleNames);
+    if (names.isEmpty()) {
+      return false;
+    }
+    List<String> groups = auth.getAuthorities().stream().map(GrantedAuthority::getAuthority).filter(Objects::nonNull)
+        .toList();
+    if (Settings.TREAT_USER_AUTHORITIES_AS_ROLES) {
+      for (String group : groups) {
+        if (names.contains(group) && getRole(group) != null) {
+          return true;
+        }
+      }
+    }
+    List<String> users = List.of(auth.getName(), ACL.ANONYMOUS_USERNAME);
+    SecurityRealm securityRealm = Jenkins.get().getSecurityRealm();
+    SidIndex index = sidIndex(securityRealm);
+    if (index != null) {
+      if (!index.assignsAny(names, users, groups)) {
+        // Macro roles are left out of the index
+        return isAnyAssigned(index.macroRoles(), names, users, groups, securityRealm);
+      }
+      if (index.version() == grantVersion.get()) {
+        return true;
+      }
+      // Roles or sids changed during the check, so the assignment found may be gone: decide from the current roles.
+    }
+    return isAnyAssigned(getRoles(), names, users, groups, securityRealm);
+  }
+
+  /**
+   * {@link #isAnyRoleAssigned} by comparing the sids of each named role, as {@link #hasPermission} does without the
+   * {@link SidIndex}.
+   */
+  private boolean isAnyAssigned(Collection<Role> roles, Set<String> names, List<String> users, List<String> groups,
+      SecurityRealm securityRealm) {
+    IdStrategy userStrategy = securityRealm.getUserIdStrategy();
+    IdStrategy groupStrategy = securityRealm.getGroupIdStrategy();
+    for (Role role : roles) {
+      Set<PermissionEntry> entries = names.contains(role.getName()) ? sidsOf(role) : null;
+      if (entries == null) {
+        continue;
+      }
+      for (PermissionEntry entry : entries) {
+        if (entry.isApplicable(true) && matchesAny(entry.getSid(), users, userStrategy)
+            || entry.isApplicable(false) && matchesAny(entry.getSid(), groups, groupStrategy)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static boolean matchesAny(String sid, List<String> ids, IdStrategy strategy) {
+    for (String id : ids) {
+      if (sid.equals(id) || !FORCE_CASE_SENSITIVE && strategy.equals(sid, id)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private Set<String> getRolesForSidEntry(PermissionEntry entry) {
