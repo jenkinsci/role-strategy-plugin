@@ -1042,13 +1042,14 @@ public class RoleMap {
       if (ids.contains(sid)) {
         return true;
       }
-      if (strategy == null) {
+      IdStrategy idStrategy = strategy;
+      if (idStrategy == null) {
         return false;
       }
       if (keys != null) {
-        return keys.contains(SidIndex.key(keyCache(strategy), strategy, sid));
+        return keys.contains(SidIndex.key(keyCache(idStrategy), idStrategy, sid));
       }
-      return ids.stream().anyMatch(id -> strategy.equals(sid, id));
+      return ids.stream().anyMatch(id -> idStrategy.equals(sid, id));
     }
   }
 
