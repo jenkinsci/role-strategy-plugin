@@ -1,15 +1,13 @@
 <?jelly escape-by-default='true'?>
-<j:jelly xmlns:j="jelly:core" xmlns:st="jelly:stapler" xmlns:f="/lib/form" xmlns:ac="/lib/auth-commons">
+<j:jelly xmlns:j="jelly:core" xmlns:f="/lib/form" xmlns:ac="/lib/auth-commons">
   <f:entry title="${%Roles}" field="roles" description="${%rolesDescription}">
-    <!-- Those who cannot see all roles are told so when the search finds none, see roles-field.js -->
+    <!-- Those who cannot see all roles are told so when the search finds none -->
     <j:set var="noRolesMessage" value="${null}"/>
     <j:if test="${!descriptor.canSeeAllRoles()}">
       <j:set var="noRolesMessage" value="${%cannotSeeRoles}"/>
     </j:if>
-    <div class="role-strategy-roles-view-audience" data-message-no-roles="${noRolesMessage}">
-      <ac:principalsField type="ROLE" sidsOnly="true" minQueryLength="0" principals="${instance.rolesJson}"
-                          placeholder="${%Search for roles}" searchUrl="${descriptor.descriptorFullUrl}/searchRoles" />
-    </div>
+    <ac:principalsField type="ROLE" sidsOnly="true" minQueryLength="0" principals="${instance.rolesJson}"
+                        placeholder="${%Search for roles}" searchUrl="${descriptor.descriptorFullUrl}/searchRoles"
+                        noResultsMessage="${noRolesMessage}"/>
   </f:entry>
-  <st:adjunct includes="org.jenkinsci.plugins.rolestrategy.RolesViewAudience.roles-field"/>
 </j:jelly>

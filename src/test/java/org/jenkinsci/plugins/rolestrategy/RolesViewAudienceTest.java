@@ -207,8 +207,9 @@ class RolesViewAudienceTest {
       HtmlSelect select = form.querySelector("select.dropdownList");
       select.setSelectedAttribute(select.getOptionByText("Users with roles"), true);
       wc.waitForBackgroundJavaScript(10_000);
-      DomElement search = form.querySelector(".role-strategy-roles-view-audience auth-commons-principal-search");
-      return search.getAttribute("data-message-no-roles");
+      DomElement search = form.querySelector("auth-commons-principal-search[type=ROLE]");
+      // The search shows its no-results-message, if it has one, rather than the message for roles
+      return search.getAttribute(search.hasAttribute("no-results-message") ? "no-results-message" : "data-message-no-roles");
     }
   }
 
