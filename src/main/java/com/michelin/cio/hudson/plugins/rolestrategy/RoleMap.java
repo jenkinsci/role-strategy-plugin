@@ -978,28 +978,78 @@ public class RoleMap {
   @Restricted(NoExternalUse.class)
   public boolean isAnyRoleAssigned(@NonNull Collection<String> roleNames, @NonNull Authentication auth) {
     SecurityRealm realm = Jenkins.get().getSecurityRealm();
-    Set<String> users = new HashSet<>(List.of(auth.getName(), ACL.ANONYMOUS_USERNAME));
-    Set<String> groups = auth.getAuthorities().stream().map(GrantedAuthority::getAuthority).filter(Objects::nonNull)
+    Set<String> authorities = auth.getAuthorities().stream().map(GrantedAuthority::getAuthority).filter(Objects::nonNull)
         .collect(Collectors.toSet());
-    for (Role role : getRoles()) {
-      if (!roleNames.contains(role.getName())) {
+    IdMatcher users = IdMatcher.of(List.of(auth.getName(), ACL.ANONYMOUS_USERNAME), realm.getUserIdStrategy());
+    IdMatcher groups = IdMatcher.of(authorities, realm.getGroupIdStrategy());
+    for (String roleName : roleNames) {
+      Role role = roleNamed(roleName);
+      if (role == null) {
         continue;
       }
-      if (Settings.TREAT_USER_AUTHORITIES_AS_ROLES && groups.contains(role.getName())) {
+      if (Settings.TREAT_USER_AUTHORITIES_AS_ROLES && authorities.contains(roleName)) {
         return true;
       }
       Set<PermissionEntry> entries = sidsOf(role);
-      if (entries != null && entries.stream().anyMatch(entry ->
-          entry.isApplicable(true) && containsId(users, entry.getSid(), realm.getUserIdStrategy())
-              || entry.isApplicable(false) && containsId(groups, entry.getSid(), realm.getGroupIdStrategy()))) {
-        return true;
+      if (entries != null) {
+        for (PermissionEntry entry : entries) {
+          if (entry.isApplicable(true) && users.matches(entry.getSid())
+              || entry.isApplicable(false) && groups.matches(entry.getSid())) {
+            return true;
+          }
+        }
       }
     }
     return false;
   }
 
-  private static boolean containsId(Set<String> ids, String sid, IdStrategy strategy) {
-    return ids.contains(sid) || !FORCE_CASE_SENSITIVE && ids.stream().anyMatch(id -> strategy.equals(sid, id));
+  /** A role that only has a name, to look roles up in {@link #grantedRoles}, which are ordered by name. */
+  private static Role nameProbe(String name) {
+    return new Role(name, NAME_PROBE_PATTERN, Set.of(), null);
+  }
+
+  private static final Pattern NAME_PROBE_PATTERN = Pattern.compile(Role.GLOBAL_ROLE_PATTERN);
+
+  /** The role with a name, without walking all roles. */
+  @CheckForNull
+  private Role roleNamed(String name) {
+    Role role = grantedRoles.ceilingKey(nameProbe(name));
+    return role != null && role.getName().equals(name) ? role : null;
+  }
+
+  /**
+   * Some ids, such as a user's name and groups, matched against the sids of entries as permission checks match them:
+   * exactly with {@link #FORCE_CASE_SENSITIVE}, otherwise with an id strategy. Their keys are computed once when the
+   * strategy's equality is that of {@link IdStrategy#keyFor}, so each sid is a hash lookup.
+   *
+   * @param ids      the ids
+   * @param strategy the id strategy, or {@code null} to match exactly
+   * @param keys     the keys of the ids, or {@code null} to compare each id with the strategy
+   */
+  private record IdMatcher(Set<String> ids, @CheckForNull IdStrategy strategy, @CheckForNull Set<String> keys) {
+
+    static IdMatcher of(Collection<String> ids, IdStrategy strategy) {
+      Set<String> exact = Set.copyOf(ids);
+      if (FORCE_CASE_SENSITIVE) {
+        return new IdMatcher(exact, null, null);
+      }
+      Set<String> keys = equalityIsKeyFor(strategy)
+          ? exact.stream().map(strategy::keyFor).collect(Collectors.toUnmodifiableSet()) : null;
+      return new IdMatcher(exact, strategy, keys);
+    }
+
+    boolean matches(String sid) {
+      if (ids.contains(sid)) {
+        return true;
+      }
+      if (strategy == null) {
+        return false;
+      }
+      if (keys != null) {
+        return keys.contains(SidIndex.key(keyCache(strategy), strategy, sid));
+      }
+      return ids.stream().anyMatch(id -> strategy.equals(sid, id));
+    }
   }
 
   private Set<String> getRolesForSidEntry(PermissionEntry entry) {
