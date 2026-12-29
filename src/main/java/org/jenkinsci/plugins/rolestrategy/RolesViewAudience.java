@@ -176,7 +176,8 @@ public class RolesViewAudience extends ViewAudience {
     }
 
     /**
-     * Checks that the roles exist, as far as the user can see the roles.
+     * Checks that the roles exist, as far as the user can see the roles, and warns when there are none, which is allowed,
+     * as Configuration as Code can set it.
      */
     @POST
     public FormValidation doCheckRoles(@AncestorInPath View view, @QueryParameter String value) {
@@ -184,7 +185,11 @@ public class RolesViewAudience extends ViewAudience {
       if (RoleBasedAuthorizationStrategy.getInstance() == null) {
         return FormValidation.warning(Messages.RolesViewAudience_NotEnabled());
       }
-      Set<String> missing = new LinkedHashSet<>(parse(value));
+      List<String> roles = parse(value);
+      if (roles.isEmpty()) {
+        return FormValidation.warning(Messages.RolesViewAudience_NoRoleChosen());
+      }
+      Set<String> missing = new LinkedHashSet<>(roles);
       ROLE_TYPES.stream().flatMap(type -> visibleRoles(type).stream()).map(Role::getName).forEach(missing::remove);
       if (missing.isEmpty()) {
         return FormValidation.ok();

@@ -149,14 +149,16 @@ class RolesViewAudienceTest {
     ListView view = new ListView("Platform");
     jenkinsRule.jenkins.addView(view);
     RolesViewAudience.DescriptorImpl descriptor = jenkinsRule.jenkins.getDescriptorByType(RolesViewAudience.DescriptorImpl.class);
-    assertEquals(FormValidation.Kind.OK, descriptor.doCheckRoles(view, "").kind);
+    FormValidation none = descriptor.doCheckRoles(view, " \n");
+    assertEquals(FormValidation.Kind.WARNING, none.kind);
+    assertThat(none.getMessage(), containsString("No role is chosen"));
     assertEquals(FormValidation.Kind.OK, descriptor.doCheckRoles(view, "admin\ntests").kind);
     FormValidation unknown = descriptor.doCheckRoles(view, "agents");
     assertEquals(FormValidation.Kind.WARNING, unknown.kind);
     assertThat(unknown.getMessage(), containsString("No global or item role"));
     // Those who cannot see the roles are told that the names are not checked, rather than whether a role exists
     try (var ignored = ACL.as2(User.getById("carol", false).impersonate2())) {
-      assertEquals(FormValidation.Kind.OK, descriptor.doCheckRoles(view, "").kind);
+      assertEquals(FormValidation.Kind.WARNING, descriptor.doCheckRoles(view, "").kind);
       FormValidation unchecked = descriptor.doCheckRoles(view, "agents");
       assertEquals(FormValidation.Kind.WARNING, unchecked.kind);
       assertThat(unchecked.getMessage(), containsString("cannot see all global and item roles: agents"));
