@@ -108,7 +108,7 @@ class RoleMapMatchingTest {
    */
   @Test
   void indexedLookupSelectsExactlyTheMatchingRoles() {
-    String[] parts = {"a", "b", "a-b", "a.b", "", " "};
+    String[] parts = {"a", "b", "a-b", "a.b", "", "\u2028"};
     Random random = new Random(11);
     for (int round = 0; round < 300; round++) {
       SortedMap<Role, Set<PermissionEntry>> roles = new TreeMap<>();
