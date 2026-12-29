@@ -93,6 +93,7 @@ import org.jenkinsci.plugins.rolestrategy.permissions.PermissionHelper;
 import org.kohsuke.accmod.Restricted;
 import org.kohsuke.accmod.restrictions.DoNotUse;
 import org.kohsuke.accmod.restrictions.NoExternalUse;
+import org.kohsuke.stapler.DataBoundSetter;
 import org.kohsuke.stapler.HttpResponse;
 import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.Stapler;
@@ -116,6 +117,8 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
   public static final String PROJECT = "projectRoles";
   public static final String SLAVE = "slaveRoles";
   public static final String PERMISSION_TEMPLATES = "permissionTemplates";
+  /** Element of the stored configuration for {@link #isFolderRoleManagement()}; older versions skip it. */
+  private static final String FOLDER_ROLE_MANAGEMENT = "folderRoleManagement";
 
   public static final String MACRO_ROLE = "roleMacros";
   public static final String MACRO_USER = "userMacros";
@@ -124,6 +127,12 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
   private final RoleMap globalRoles;
   private final RoleMap itemRoles;
   private Map<String, PermissionTemplate> permissionTemplates;
+
+  /**
+   * Whether users who may configure a folder can manage the item roles scoped to it, see {@link FolderRolesAction}.
+   * Off unless an administrator opts in, because it lets {@code Job/Configure} hand out permissions.
+   */
+  private volatile boolean folderRoleManagement;
 
   /** See {@link #getRootACL()}. {@code null} until first needed. */
   @CheckForNull
@@ -228,6 +237,26 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
         role.refreshPermissionsFromTemplate(permissionTemplates.get(role.getTemplateName()));
       }
     }
+  }
+
+  /**
+   * Whether users with {@code Job/Configure} on a folder can manage the item roles scoped to that folder and the folders
+   * inside it.
+   *
+   * @return {@code true} if folder role management is enabled
+   */
+  public boolean isFolderRoleManagement() {
+    return folderRoleManagement;
+  }
+
+  /**
+   * Enables or disables managing roles from folders, see {@link #isFolderRoleManagement()}.
+   *
+   * @param folderRoleManagement {@code true} to enable
+   */
+  @DataBoundSetter
+  public void setFolderRoleManagement(boolean folderRoleManagement) {
+    this.folderRoleManagement = folderRoleManagement;
   }
 
   /**
@@ -455,7 +484,7 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
     }
   }
 
-  private static void persistChanges() throws IOException {
+  static void persistChanges() throws IOException {
     Jenkins j = instance();
     j.save();
     AuthorizationStrategy as = j.getAuthorizationStrategy();
@@ -1299,7 +1328,7 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
     writer.close();
   }
 
-  private static JSONObject sidInfoToJson(String sid, AuthorizationType type, @CheckForNull SecurityRealm realm) {
+  static JSONObject sidInfoToJson(String sid, AuthorizationType type, @CheckForNull SecurityRealm realm) {
     JSONObject json = new JSONObject();
     json.put("sid", sid);
     json.put("type", type.toString());
@@ -1402,7 +1431,7 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
    * Separates folders or agents in a submitted list. Only CR and LF count: {@code \R} also splits on U+2028 and
    * U+2029, which can be part of an item name.
    */
-  private static final String NAME_SEPARATOR = "\\r\\n|[\\r\\n]";
+  static final String NAME_SEPARATOR = "\\r\\n|[\\r\\n]";
 
   /**
    * API method to list folders, for choosing the scope of a folder-scoped item role.
@@ -1639,14 +1668,26 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
         }
         writer.endNode();
       }
+
+      // Written only when enabled, so configurations that do not use it stay unchanged.
+      if (strategy.folderRoleManagement) {
+        writer.startNode(FOLDER_ROLE_MANAGEMENT);
+        writer.setValue("true");
+        writer.endNode();
+      }
     }
 
     @Override
     public Object unmarshal(HierarchicalStreamReader reader, final UnmarshallingContext context) {
       final Map<String, RoleMap> roleMaps = new HashMap<>();
       final Set<PermissionTemplate> permissionTemplates = new HashSet<>();
+      boolean folderRoleManagement = false;
       while (reader.hasMoreChildren()) {
         reader.moveDown();
+
+        if (reader.getNodeName().equals(FOLDER_ROLE_MANAGEMENT)) {
+          folderRoleManagement = Boolean.parseBoolean(reader.getValue());
+        }
 
         if (reader.getNodeName().equals(PERMISSION_TEMPLATES)) {
           while (reader.hasMoreChildren()) {
@@ -1771,7 +1812,9 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
         reader.moveUp();
       }
 
-      return new RoleBasedAuthorizationStrategy(roleMaps, permissionTemplates);
+      RoleBasedAuthorizationStrategy strategy = new RoleBasedAuthorizationStrategy(roleMaps, permissionTemplates);
+      strategy.folderRoleManagement = folderRoleManagement;
+      return strategy;
     }
 
     protected RoleBasedAuthorizationStrategy create() {
@@ -1898,6 +1941,12 @@ public class RoleBasedAuthorizationStrategy extends AuthorizationStrategy {
         Role adminRole = createAdminRole();
         strategy.addRole(RoleType.Global, adminRole);
         strategy.assignRole(RoleType.Global, adminRole, new PermissionEntry(AuthorizationType.USER, getCurrentUser()));
+      }
+      if (formData.has(FOLDER_ROLE_MANAGEMENT)) {
+        // Configure Global Security, the only form with this field.
+        strategy.setFolderRoleManagement(formData.getBoolean(FOLDER_ROLE_MANAGEMENT));
+      } else if (oldStrategy instanceof RoleBasedAuthorizationStrategy rbas) {
+        strategy.setFolderRoleManagement(rbas.isFolderRoleManagement());
       }
 
       return strategy;

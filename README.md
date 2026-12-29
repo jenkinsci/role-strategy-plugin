@@ -137,6 +137,27 @@ For a detailed guide on setting up and testing delegated role management, includ
 > These permissions are alternatives to `Jenkins.ADMINISTER` for role management tasks. Users with `Jenkins.ADMINISTER` always have full access to all role management functionality.
 > The `Jenkins.SYSTEM_READ` permission can be enabled either via a system property or by using the [Extended Read Permission Plugin](https://plugins.jenkins.io/extended-read-permission/).
 
+#### Managing roles from a folder
+
+Administrators can let folder owners manage access to their own folders. Check _Allow managing roles from folders_ under
+_Role-Based Strategy_ in _Manage Jenkins_ > _Security_ (or set `folderRoleManagement: true` with Configuration as Code, next to `roles`).
+It is off by default because, like project-based matrix authorization, it turns `Job/Configure` on a folder into a permission to manage
+access to that folder.
+
+Once enabled, anyone with `Job/Configure` on a folder (including multibranch projects and organization folders) can manage roles for that
+folder through the _Security_ link in the folder's side panel, without any of the permissions above. The page manages item roles for that folder
+and everything inside it, and nothing else:
+
+* Only roles scoped to folders (see _Configuring roles_) are listed, and only when every folder of the role is this folder or inside it.
+  Pattern roles are never listed, because a regular expression cannot be guaranteed to stay inside the folder.
+* New roles are always scoped to this folder or to folders inside it.
+* A role can only grant permissions that the user holds on the folder. Roles in scope that grant more, or that take their permissions from a
+  permission template, are shown read-only and cannot be assigned from the folder.
+* _Assign Roles_ lists only the roles that can be changed from the folder. Removing a user or group there removes only those assignments;
+  the assignments made elsewhere are kept.
+
+Global and agent roles, and permission templates, still require the permissions described above.
+
 #### Enabling the optional permissions
 
 These permissions are disabled by default. To enable them, set the following system properties when starting Jenkins or via the script console:

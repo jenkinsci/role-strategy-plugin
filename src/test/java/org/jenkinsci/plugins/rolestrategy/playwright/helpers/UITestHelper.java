@@ -15,9 +15,14 @@ public final class UITestHelper {
 
   /** Log in to Jenkins as admin via the Playwright browser. */
   public static void loginAsAdmin(Page page, String baseUrl) {
+    loginAs(page, baseUrl, "admin");
+  }
+
+  /** Log in to Jenkins via the Playwright browser; the dummy security realm takes the user name as password. */
+  public static void loginAs(Page page, String baseUrl, String user) {
     page.navigate(baseUrl + "login");
-    page.locator("input[name='j_username']").fill("admin");
-    page.locator("input[name='j_password']").fill("admin");
+    page.locator("input[name='j_username']").fill(user);
+    page.locator("input[name='j_password']").fill(user);
     page.getByRole(AriaRole.BUTTON, new Page.GetByRoleOptions().setName("Sign in")).click();
     page.waitForURL(baseUrl + "**");
   }

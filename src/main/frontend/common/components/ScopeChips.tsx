@@ -15,6 +15,8 @@ export interface ScopeMatch {
   pattern: string;
   /** Shown instead of the pattern, e.g. a folder or agent name. */
   label?: string;
+  /** The folder, for a chip of a role scoped to folders. */
+  folder?: string;
 }
 
 interface ScopeChipsProps {
@@ -42,6 +44,7 @@ export function ScopeChips({
         kind: "items",
         pattern: folderPattern([folder]),
         label: folder,
+        folder,
       }))
     : agentScoped
       ? (role.agents ?? []).map((agent) => ({

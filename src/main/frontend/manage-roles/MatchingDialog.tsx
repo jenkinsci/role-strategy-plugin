@@ -12,6 +12,11 @@ interface MatchingDialogProps {
   pattern: string;
   /** Shown in the title instead of the pattern, e.g. a folder name. */
   label?: string;
+  /**
+   * Lists this folder and what is inside it instead of matching the pattern,
+   * for the folder pages, which do not evaluate regular expressions.
+   */
+  folder?: string;
   client: StrategyClient;
   onClose: () => void;
 }
@@ -21,6 +26,7 @@ export function MatchingDialog({
   kind,
   pattern,
   label,
+  folder,
   client,
   onClose,
 }: MatchingDialogProps) {
@@ -33,7 +39,10 @@ export function MatchingDialog({
     const load = async () => {
       try {
         if (kind === "items") {
-          const result = await client.getMatchingJobs(pattern, MAX_ITEMS);
+          const result =
+            folder !== undefined
+              ? await client.getItemsInFolder(folder, MAX_ITEMS)
+              : await client.getMatchingJobs(pattern, MAX_ITEMS);
           if (cancelled) return;
           setNames(result.matchingJobs);
           setTotalCount(result.itemCount);
@@ -52,7 +61,7 @@ export function MatchingDialog({
     return () => {
       cancelled = true;
     };
-  }, [kind, pattern, client]);
+  }, [kind, pattern, folder, client]);
 
   const noun = kind === "items" ? "items" : "agents";
   const max = kind === "items" ? MAX_ITEMS : MAX_AGENTS;

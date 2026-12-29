@@ -84,6 +84,7 @@ describe("ScopeChips", () => {
       kind: "items",
       pattern: folderPattern(["B"]),
       label: "B",
+      folder: "B",
     });
   });
 

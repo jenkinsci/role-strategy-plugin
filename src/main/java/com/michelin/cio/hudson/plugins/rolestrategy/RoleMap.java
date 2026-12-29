@@ -68,6 +68,7 @@ import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -601,6 +602,17 @@ public class RoleMap {
 
   /** The ACL {@link #getItemAcl} last built for an item name, with what it was built for. */
   private record ItemAcl(RoleType roleType, AccessControlled item, SidACL root, ACL acl) {
+  }
+
+  /**
+   * Runs the action while holding the lock that every change to the roles of this map and to their sids takes, so
+   * nothing else can replace, remove or reassign a role between a check made in the action and the change it makes.
+   * The lock is reentrant, so the action can call the methods of this class that change the map.
+   */
+  <T> T withRoleLock(Supplier<T> action) {
+    synchronized (roleLock) {
+      return action.get();
+    }
   }
 
   /**
