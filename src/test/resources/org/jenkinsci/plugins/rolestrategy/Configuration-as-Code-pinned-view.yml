@@ -1,0 +1,30 @@
+jenkins:
+  authorizationStrategy:
+    roleBased:
+      roles:
+        items:
+          - name: "payments-dev"
+            pattern: "payments/.*"
+            permissions:
+              - "Job/Read"
+            entries:
+              - user: "alice"
+          - name: "platform-dev"
+            pattern: "platform/.*"
+            permissions:
+              - "Job/Read"
+            entries:
+              - group: "platform"
+  views:
+    - all:
+        name: "all"
+    - list:
+        name: "Platform"
+        properties:
+          - pinnedByDefault:
+              audience:
+                roles:
+                  names:
+                    - "payments-dev"
+                    - " platform-dev "
+                    - "payments-dev"

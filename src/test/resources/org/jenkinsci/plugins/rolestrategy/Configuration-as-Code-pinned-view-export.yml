@@ -1,0 +1,6 @@
+- pinnedByDefault:
+    audience:
+      roles:
+        names:
+        - "payments-dev"
+        - "platform-dev"

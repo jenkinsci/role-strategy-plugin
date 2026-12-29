@@ -160,6 +160,22 @@ On the experimental dashboard, a view can be pinned by default for the users wit
 choose _Users with roles_ and pick global or item roles. Users can still unpin the view, and only see it if their
 permissions allow it.
 
+With Configuration as Code:
+
+```yaml
+jenkins:
+  views:
+    - list:
+        name: "Payments"
+        properties:
+          - pinnedByDefault:
+              audience:
+                roles:
+                  names:
+                    - "payments-dev"
+                    - "platform-dev"
+```
+
 ### Getting roles in pipelines
 There are 2 steps available in pipeline jobs that allow to get the roles of the user running the build.
 When the build was triggered by a user via the UI or the REST API, the roles of this user are returned. In case the build was triggered

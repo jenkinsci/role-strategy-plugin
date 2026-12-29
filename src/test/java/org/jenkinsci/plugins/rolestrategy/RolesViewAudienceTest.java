@@ -12,6 +12,7 @@ import com.michelin.cio.hudson.plugins.rolestrategy.RoleMap;
 import hudson.model.ListView;
 import hudson.model.User;
 import hudson.util.FormValidation;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -67,37 +68,37 @@ class RolesViewAudienceTest {
     return new RoleMap(new TreeMap<>(roles));
   }
 
-  private static boolean includes(String roles, String user) {
-    return new RolesViewAudience(roles).includes(User.getById(user, false).impersonate2());
+  private static boolean includes(String user, String... roles) {
+    return new RolesViewAudience(List.of(roles)).includes(User.getById(user, false).impersonate2());
   }
 
   @Test
   void matchesRolesAsPermissionChecksDo() {
     // Assigned to the user and through a group, whatever the case of the assignment
-    assertTrue(includes("platform, dev", "alice"));
-    assertTrue(includes("tests", "bob"));
-    assertFalse(includes("tests", "alice"));
-    assertFalse(includes("platform, dev", "bob"));
+    assertTrue(includes("alice", "platform, dev"));
+    assertTrue(includes("bob", "tests"));
+    assertFalse(includes("alice", "tests"));
+    assertFalse(includes("bob", "platform, dev"));
     // Any of several roles, global or item
-    assertTrue(includes("admin\n tests \n\n", "bob"));
-    assertTrue(includes("reader", "carol"));
+    assertTrue(includes("bob", "admin", " tests ", ""));
+    assertTrue(includes("carol", "reader"));
     // Entries that can be a user or a group
-    assertTrue(includes("legacy", "carol"));
-    assertFalse(includes("legacy", "bob"));
+    assertTrue(includes("carol", "legacy"));
+    assertFalse(includes("bob", "legacy"));
     // Roles for anonymous are for everyone
-    assertTrue(includes("public", "alice"));
-    assertTrue(new RolesViewAudience("public").includes(Jenkins.ANONYMOUS2));
-    assertFalse(new RolesViewAudience("reader").includes(Jenkins.ANONYMOUS2));
+    assertTrue(includes("alice", "public"));
+    assertTrue(new RolesViewAudience(List.of("public")).includes(Jenkins.ANONYMOUS2));
+    assertFalse(new RolesViewAudience(List.of("reader")).includes(Jenkins.ANONYMOUS2));
     // Not agent roles, missing roles or no roles
-    assertFalse(includes("agents", "alice"));
-    assertFalse(includes("missing", "alice"));
-    assertFalse(includes("", "alice"));
+    assertFalse(includes("alice", "agents"));
+    assertFalse(includes("alice", "missing"));
+    assertFalse(includes("alice"));
   }
 
   @Test
   void includesNobodyWithAnotherStrategy() {
     jenkinsRule.jenkins.setAuthorizationStrategy(new hudson.security.FullControlOnceLoggedInAuthorizationStrategy());
-    assertFalse(includes("platform, dev", "alice"));
+    assertFalse(includes("alice", "platform, dev"));
   }
 
   @Test
@@ -110,15 +111,16 @@ class RolesViewAudienceTest {
       HtmlSelect select = form.querySelector("select.dropdownList");
       select.setSelectedAttribute(select.getOptionByText("Users with roles"), true);
       wc.waitForBackgroundJavaScript(10_000);
-      ((HtmlTextArea) form.querySelector("textarea[name='_.roles']")).setText("platform, dev");
+      ((HtmlTextArea) form.querySelector("textarea[name='_.roles']")).setText("platform, dev\r\n tests \n\nplatform, dev");
       jenkinsRule.submit(form);
     }
     PinnedByDefaultViewProperty property =
         jenkinsRule.jenkins.getView("Platform").getProperties().get(PinnedByDefaultViewProperty.class);
-    assertEquals("platform, dev", ((RolesViewAudience) property.getAudience()).getRoles());
+    assertEquals(List.of("platform, dev", "tests"), ((RolesViewAudience) property.getAudience()).getNames());
 
     assertEquals(List.of("Recent", "All", "Platform"), tabs("alice"));
-    assertEquals(List.of("Recent", "All"), tabs("bob"));
+    assertEquals(List.of("Recent", "All", "Platform"), tabs("bob"));
+    assertEquals(List.of("Recent", "All"), tabs("carol"));
   }
 
   private List<String> tabs(String user) throws Exception {
@@ -127,6 +129,14 @@ class RolesViewAudienceTest {
       return page.querySelectorAll("[data-testid=dashboard-tabs] a").stream()
           .map(n -> ((DomElement) n).getTextContent().trim()).toList();
     }
+  }
+
+  @Test
+  void keepsNamesInOrderWithoutBlanksOrRepeats() {
+    RolesViewAudience audience = new RolesViewAudience(Arrays.asList(" tests", null, "", "admin", "tests "));
+    assertEquals(List.of("tests", "admin"), audience.getNames());
+    assertEquals("tests\nadmin", audience.getRoles());
+    assertEquals(List.of(), new RolesViewAudience(null).getNames());
   }
 
   @Test

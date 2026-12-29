@@ -4,20 +4,25 @@ import com.michelin.cio.hudson.plugins.rolestrategy.Messages;
 import com.michelin.cio.hudson.plugins.rolestrategy.Role;
 import com.michelin.cio.hudson.plugins.rolestrategy.RoleBasedAuthorizationStrategy;
 import com.synopsys.arc.jenkins.plugins.rolestrategy.RoleType;
+import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.Extension;
 import hudson.Util;
 import hudson.model.View;
 import hudson.util.FormValidation;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import jenkins.model.Jenkins;
 import jenkins.model.dashboard.ViewAudience;
 import jenkins.model.dashboard.ViewAudienceDescriptor;
@@ -30,6 +35,7 @@ import org.kohsuke.stapler.AncestorInPath;
 import org.kohsuke.stapler.DataBoundConstructor;
 import org.kohsuke.stapler.HttpResponse;
 import org.kohsuke.stapler.QueryParameter;
+import org.kohsuke.stapler.StaplerRequest2;
 import org.kohsuke.stapler.json.JsonHttpResponse;
 import org.kohsuke.stapler.verb.GET;
 import org.kohsuke.stapler.verb.POST;
@@ -44,21 +50,38 @@ public class RolesViewAudience extends ViewAudience {
   /** Where the roles are looked up. Agent roles are left out, as they say nothing about the items a user works on. */
   private static final List<RoleType> ROLE_TYPES = List.of(RoleType.Global, RoleType.Project);
 
-  private final String roles;
+  private final List<String> names;
 
   /**
    * Constructor.
    *
-   * @param roles the names of the roles, one per line, as they can contain commas and spaces
+   * @param names the names of the roles
    */
   @DataBoundConstructor
-  public RolesViewAudience(String roles) {
-    this.roles = Util.fixNull(roles);
+  public RolesViewAudience(@CheckForNull List<String> names) {
+    this.names = normalize(names == null ? Stream.empty() : names.stream());
   }
 
+  /**
+   * The names of the roles, trimmed, without blank or repeated ones, in the order given.
+   */
+  @NonNull
+  public List<String> getNames() {
+    return Collections.unmodifiableList(names);
+  }
+
+  private static List<String> normalize(Stream<String> names) {
+    // An ArrayList, which XStream writes as a plain list
+    return new ArrayList<>(names.filter(Objects::nonNull).map(String::trim).filter(name -> !name.isEmpty())
+        .collect(Collectors.toCollection(LinkedHashSet::new)));
+  }
+
+  /**
+   * The names as the form field holds them, one per line, as they can contain commas and spaces.
+   */
   @NonNull
   public String getRoles() {
-    return roles;
+    return String.join("\n", names);
   }
 
   /**
@@ -67,7 +90,7 @@ public class RolesViewAudience extends ViewAudience {
   @NonNull
   public String getRolesJson() {
     JSONArray array = new JSONArray();
-    parse(roles).forEach(role -> array.add(toJson(role)));
+    names.forEach(role -> array.add(toJson(role)));
     return array.toString();
   }
 
@@ -75,17 +98,16 @@ public class RolesViewAudience extends ViewAudience {
     return new JSONObject().element("sid", role).element("type", "ROLE").element("displayName", role);
   }
 
-  private static Set<String> parse(String roles) {
-    return roles.lines().map(String::trim).filter(role -> !role.isEmpty()).collect(Collectors.toCollection(LinkedHashSet::new));
+  private static List<String> parse(@CheckForNull String roles) {
+    return normalize(Util.fixNull(roles).lines());
   }
 
   @Override
   public boolean includes(@NonNull Authentication authentication) {
     RoleBasedAuthorizationStrategy strategy = RoleBasedAuthorizationStrategy.getInstance();
-    if (strategy == null) {
+    if (strategy == null || names.isEmpty()) {
       return false;
     }
-    Set<String> names = parse(roles);
     return ROLE_TYPES.stream().anyMatch(type -> strategy.getRoleMap(type).isAnyRoleAssigned(names, authentication));
   }
 
@@ -102,6 +124,14 @@ public class RolesViewAudience extends ViewAudience {
     @Override
     public String getDisplayName() {
       return Messages.RolesViewAudience_DisplayName();
+    }
+
+    /**
+     * Binds the form, whose field holds one role name per line.
+     */
+    @Override
+    public RolesViewAudience newInstance(StaplerRequest2 req, @NonNull JSONObject formData) {
+      return new RolesViewAudience(parse(formData.optString("roles")));
     }
 
     /**
@@ -152,7 +182,7 @@ public class RolesViewAudience extends ViewAudience {
       if (!ROLE_TYPES.stream().allMatch(DescriptorImpl::canSee)) {
         return FormValidation.ok();
       }
-      Set<String> missing = parse(Util.fixNull(value));
+      Set<String> missing = new LinkedHashSet<>(parse(value));
       ROLE_TYPES.stream().flatMap(type -> visibleRoles(type).stream()).map(Role::getName).forEach(missing::remove);
       return missing.isEmpty() ? FormValidation.ok()
           : FormValidation.warning(Messages.RolesViewAudience_UnknownRoles(String.join(", ", missing)));
