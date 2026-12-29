@@ -139,11 +139,7 @@ public class RolesViewAudience extends ViewAudience {
      */
     @GET
     public HttpResponse doSearchRoles(@AncestorInPath View view, @QueryParameter String q) {
-      if (view == null) {
-        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
-      } else {
-        view.checkPermission(View.CONFIGURE);
-      }
+      checkCanChoose(view);
       String query = Util.fixNull(q).trim().toLowerCase(Locale.ROOT);
       Map<String, JSONObject> results = new TreeMap<>(String.CASE_INSENSITIVE_ORDER.thenComparing(Comparator.naturalOrder()));
       for (RoleType type : ROLE_TYPES) {
@@ -166,26 +162,36 @@ public class RolesViewAudience extends ViewAudience {
           : Jenkins.get().hasAnyPermission(Jenkins.SYSTEM_READ, RoleBasedAuthorizationStrategy.ITEM_ROLES_ADMIN);
     }
 
+    /**
+     * Whether the current user can see all the roles that can be chosen, so the search can find any of them.
+     */
+    @Restricted(NoExternalUse.class)
+    public boolean canSeeAllRoles() {
+      return ROLE_TYPES.stream().allMatch(DescriptorImpl::canSee);
+    }
+
     private static Collection<Role> visibleRoles(RoleType type) {
       RoleBasedAuthorizationStrategy strategy = RoleBasedAuthorizationStrategy.getInstance();
       return strategy != null && canSee(type) ? strategy.getRoleMap(type).getRoles() : List.of();
     }
 
     /**
-     * Checks, for users who can see the roles, that they exist.
+     * Checks that the roles exist, as far as the user can see the roles.
      */
     @POST
-    public FormValidation doCheckRoles(@QueryParameter String value) {
+    public FormValidation doCheckRoles(@AncestorInPath View view, @QueryParameter String value) {
+      checkCanChoose(view);
       if (RoleBasedAuthorizationStrategy.getInstance() == null) {
         return FormValidation.warning(Messages.RolesViewAudience_NotEnabled());
       }
-      if (!ROLE_TYPES.stream().allMatch(DescriptorImpl::canSee)) {
-        return FormValidation.ok();
-      }
       Set<String> missing = new LinkedHashSet<>(parse(value));
       ROLE_TYPES.stream().flatMap(type -> visibleRoles(type).stream()).map(Role::getName).forEach(missing::remove);
-      return missing.isEmpty() ? FormValidation.ok()
-          : FormValidation.warning(Messages.RolesViewAudience_UnknownRoles(String.join(", ", missing)));
+      if (missing.isEmpty()) {
+        return FormValidation.ok();
+      }
+      String list = String.join(", ", missing);
+      return FormValidation.warning(canSeeAllRoles() ? Messages.RolesViewAudience_UnknownRoles(list)
+          : Messages.RolesViewAudience_CannotCheckRoles(list));
     }
   }
 }

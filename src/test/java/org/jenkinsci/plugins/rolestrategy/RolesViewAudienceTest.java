@@ -1,7 +1,10 @@
 package org.jenkinsci.plugins.rolestrategy;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.michelin.cio.hudson.plugins.rolestrategy.AuthorizationType;
@@ -11,6 +14,7 @@ import com.michelin.cio.hudson.plugins.rolestrategy.RoleBasedAuthorizationStrate
 import com.michelin.cio.hudson.plugins.rolestrategy.RoleMap;
 import hudson.model.ListView;
 import hudson.model.User;
+import hudson.security.ACL;
 import hudson.util.FormValidation;
 import java.util.Arrays;
 import java.util.List;
@@ -31,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.JenkinsRule.DummySecurityRealm;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
+import org.springframework.security.access.AccessDeniedException;
 
 @WithJenkins
 class RolesViewAudienceTest {
@@ -140,14 +145,24 @@ class RolesViewAudienceTest {
   }
 
   @Test
-  void validatesRoles() {
+  void validatesRoles() throws Exception {
+    ListView view = new ListView("Platform");
+    jenkinsRule.jenkins.addView(view);
     RolesViewAudience.DescriptorImpl descriptor = jenkinsRule.jenkins.getDescriptorByType(RolesViewAudience.DescriptorImpl.class);
-    assertEquals(FormValidation.Kind.OK, descriptor.doCheckRoles("").kind);
-    assertEquals(FormValidation.Kind.OK, descriptor.doCheckRoles("admin\ntests").kind);
-    assertEquals(FormValidation.Kind.WARNING, descriptor.doCheckRoles("agents").kind);
-    // Whether a role exists is only told to those who can see the roles
-    try (var ignored = hudson.security.ACL.as2(User.getById("alice", false).impersonate2())) {
-      assertEquals(FormValidation.Kind.OK, descriptor.doCheckRoles("agents").kind);
+    assertEquals(FormValidation.Kind.OK, descriptor.doCheckRoles(view, "").kind);
+    assertEquals(FormValidation.Kind.OK, descriptor.doCheckRoles(view, "admin\ntests").kind);
+    FormValidation unknown = descriptor.doCheckRoles(view, "agents");
+    assertEquals(FormValidation.Kind.WARNING, unknown.kind);
+    assertThat(unknown.getMessage(), containsString("No global or item role"));
+    // Those who cannot see the roles are told that the names are not checked, rather than whether a role exists
+    try (var ignored = ACL.as2(User.getById("carol", false).impersonate2())) {
+      assertEquals(FormValidation.Kind.OK, descriptor.doCheckRoles(view, "").kind);
+      FormValidation unchecked = descriptor.doCheckRoles(view, "agents");
+      assertEquals(FormValidation.Kind.WARNING, unchecked.kind);
+      assertThat(unchecked.getMessage(), containsString("cannot see all global and item roles: agents"));
+    }
+    try (var ignored = ACL.as2(User.getById("alice", false).impersonate2())) {
+      assertThrows(AccessDeniedException.class, () -> descriptor.doCheckRoles(view, "agents"));
     }
   }
 
@@ -160,13 +175,38 @@ class RolesViewAudienceTest {
       assertEquals(List.of("admin", "configurer", "legacy", "platform, dev", "public", "reader", "tests"),
           names(wc, "view/Platform/" + search));
       assertEquals(List.of("platform, dev"), names(wc, "view/Platform/" + search + "FORM"));
+      // Choosing roles for a user's own views takes administering Jenkins
+      assertEquals(List.of("platform, dev"), names(wc, "me/my-views/view/all/" + search + "FORM"));
     }
     try (JenkinsRule.WebClient wc = jenkinsRule.createWebClient().login("carol")) {
       // Can configure views, but not see roles
       assertEquals(List.of(), names(wc, "view/Platform/" + search));
+      // Anyone can configure their own views, which is not enough
+      wc.assertFails("me/my-views/view/all/" + search, 403);
     }
     try (JenkinsRule.WebClient wc = jenkinsRule.createWebClient().login("alice")) {
       wc.assertFails("view/Platform/" + search, 403);
+      wc.assertFails("me/my-views/view/all/" + search, 403);
+    }
+  }
+
+  @Test
+  void tellsThoseWhoCannotSeeTheRolesWhyNoneMatch() throws Exception {
+    jenkinsRule.jenkins.addView(new ListView("Platform"));
+    assertEquals("No matching roles", noRolesMessage("admin"));
+    assertEquals("No matching roles that you can see. Type the name of a role in full to add it.", noRolesMessage("carol"));
+  }
+
+  private String noRolesMessage(String user) throws Exception {
+    try (JenkinsRule.WebClient wc = jenkinsRule.createWebClient().login(user)) {
+      HtmlForm form = wc.goTo("view/Platform/configure").getFormByName("viewConfig");
+      form.getInputByName("jenkins-model-dashboard-PinnedByDefaultViewProperty").click();
+      wc.waitForBackgroundJavaScript(10_000);
+      HtmlSelect select = form.querySelector("select.dropdownList");
+      select.setSelectedAttribute(select.getOptionByText("Users with roles"), true);
+      wc.waitForBackgroundJavaScript(10_000);
+      DomElement search = form.querySelector(".role-strategy-roles-view-audience auth-commons-principal-search");
+      return search.getAttribute("data-message-no-roles");
     }
   }
 
